@@ -1496,6 +1496,41 @@ def build_generated_recording_shell(
             if container and container not in required_containers:
                 required_containers.append(container)
 
+    input_check_lines: list[str] = []
+    if "dependency_resolution" in finding:
+        from dependency_resolution import FILES, check_declaration
+        spec = finding["dependency_resolution"]
+        tested_ref = ensure_mapping(finding.get("source_binding")).get("tested_ref")
+        try:
+            check_declaration(spec, tested_ref or ensure_mapping(spec).get("tested_ref", ""))
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        checks = [(spec[role]["path"], spec[role]["sha256"]) for role in FILES]
+        input_check_lines = [
+            '    python3 - "$SCRIPT_DIR" ' + shell_quote(json.dumps(checks)) + " <<'REPLAY_INPUT_CHECK_EOF'",
+            "import hashlib, json, stat, sys",
+            "from pathlib import Path",
+            "try:",
+            "    for relative, expected in json.loads(sys.argv[2]):",
+            "        path = Path(sys.argv[1])",
+            "        for component in relative.split('/'):",
+            "            path = path / component",
+            "            if stat.S_ISLNK(path.lstat().st_mode):",
+            "                raise ValueError()",
+            "        info = path.stat()",
+            "        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:",
+            "            raise ValueError()",
+            "        digest = hashlib.sha256()",
+            "        with path.open('rb') as handle:",
+            "            for chunk in iter(lambda: handle.read(1024 * 1024), b''):",
+            "                digest.update(chunk)",
+            "        if digest.hexdigest() != expected:",
+            "            raise ValueError()",
+            "except (OSError, ValueError):",
+            "    raise SystemExit('REPLAY_INPUT_HASH_MISMATCH') from None",
+            "REPLAY_INPUT_CHECK_EOF",
+        ]
+
     script_lines: list[str] = [
         "#!/bin/sh",
         "",
@@ -2017,6 +2052,7 @@ def build_generated_recording_shell(
         "        echo 'REPLAY_TOOL_UNAVAILABLE: Python 3 is required for portable reviewer output; install it before replay.' >&2",
         "        exit 1",
         "    fi",
+        *input_check_lines,
         "",
         '    COMPOSE_PROJECT_NAME="zhulong-replay-$(python3 -c \'import secrets; print(secrets.token_hex(16))\')"',
         "    export COMPOSE_PROJECT_NAME",

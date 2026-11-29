@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import render_confirmed_vuln_docx as renderer
 import validate_report_bundle as validator
+from dependency_resolution import FILES
 
 
 MARKER = "ISSUE50_LIVE_RESPONSE"
@@ -32,6 +34,90 @@ def finding(commands: list[str]) -> dict:
 
 
 class ReplayOracleTests(unittest.TestCase):
+    def replay_declared_inputs(self, *, mutation: str | None = None, object_kind: str = "append"):
+        with tempfile.TemporaryDirectory(prefix="zhulong-input-hash-") as raw:
+            root = Path(raw)
+            spec = {"kind": "npm-static-build-v1", "purpose": "build_only", "tested_ref": "a" * 40,
+                    "service": "app", "build_image": "node@sha256:" + "1" * 64,
+                    "runtime_image": "nginx@sha256:" + "2" * 64,
+                    "registry": "https://registry.example.invalid", "output_dir": "dist"}
+            import hashlib
+            for role, name in zip(FILES, ("source.tar", "compat.json", "compat-lock.json", "Dockerfile", "compose.yaml")):
+                (root / name).write_bytes(("synthetic-" + role).encode())
+                spec[role] = {"path": name, "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()}
+            for key, name in (("original_manifest", "package.json"), ("original_lock", "package-lock.json")):
+                spec[key] = {"path": name, "sha256": "a" * 64}
+            sample = finding(["docker compose -f compose.yaml run --rm attacker"])
+            sample["dependency_resolution"] = spec
+            script = root / "run-sample.sh"
+            script.write_text(renderer.build_generated_recording_shell(sample, "en-US", {},
+                              {"generator_options": {"modes": ["quick"]}}))
+            if mutation is not None:
+                path = root / spec[mutation]["path"]
+                if object_kind == "append":
+                    path.write_bytes(path.read_bytes() + b"changed after generation")
+                else:
+                    original = path.read_bytes()
+                    path.unlink()
+                    if object_kind == "directory":
+                        path.mkdir()
+                    elif object_kind == "fifo":
+                        os.mkfifo(path)
+                    elif object_kind in {"symlink", "hardlink"}:
+                        preserved = root / "preserved-input"
+                        preserved.write_bytes(original)
+                        if object_kind == "symlink":
+                            path.symlink_to(preserved)
+                        else:
+                            os.link(preserved, path)
+            fake = root / "bin"
+            fake.mkdir()
+            docker = fake / "docker"
+            docker.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CALL_LOG\"\nprintf '%s\\n' " + MARKER + "\n")
+            docker.chmod(0o755)
+            call_log = root / "calls.log"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ZHULONG_RECORDING_")}
+            env.update(PATH=str(fake) + os.pathsep + env.get("PATH", ""), CALL_LOG=str(call_log),
+                       REVIEWER_PAUSE_SHORT="0", REVIEWER_PAUSE_LONG="0")
+            def input_state():
+                result = {}
+                for role in FILES:
+                    path = root / spec[role]["path"]
+                    if not path.exists() and not path.is_symlink():
+                        result[role] = None
+                        continue
+                    info = path.lstat()
+                    result[role] = (info.st_mode, info.st_ino, info.st_nlink,
+                                    path.read_bytes() if stat.S_ISREG(info.st_mode) else None)
+                return result
+            before = input_state()
+            result = subprocess.run(["/bin/sh", str(script), "quick", "docker"], cwd=root, env=env,
+                                    text=True, capture_output=True, timeout=30)
+            self.assertEqual(before, input_state())
+            return result, call_log.read_text() if call_log.exists() else ""
+
+    def test_declared_build_inputs_are_compared_before_any_docker_call(self):
+        for role in FILES:
+            with self.subTest(role=role):
+                result, calls = self.replay_declared_inputs(mutation=role)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("REPLAY_INPUT_HASH_MISMATCH", result.stderr)
+                self.assertEqual(calls, "")
+
+    def test_declared_build_inputs_matching_digests_allow_replay(self):
+        result, calls = self.replay_declared_inputs()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run --build --rm attacker", calls)
+
+    def test_declared_input_missing_or_unsafe_objects_stop_before_docker(self):
+        for kind in ("missing", "directory", "fifo", "symlink", "hardlink"):
+            with self.subTest(kind=kind):
+                result, calls = self.replay_declared_inputs(mutation="source_archive", object_kind=kind)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("REPLAY_INPUT_HASH_MISMATCH", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(calls, "")
+
     def replay(self, *, output: str = "no response marker", status: int = 0,
                language: str = "en-US", command: str | None = None,
                project_runs: list[str] | None = None):

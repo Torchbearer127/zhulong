@@ -963,6 +963,14 @@ args, target, alternative image or ignore files. Replay must explicitly build
 that service using only this Compose file: `build [--no-cache] <service>` or
 `up --build [-d] <service>`. Declared but unused constraints fail validation.
 
+For this declared form, newly generated replay helpers compare all five delivered
+input digests before their first Docker call: the source archive, compatibility
+manifest and lock, Dockerfile and Compose file. Missing, changed, linked or
+non-regular inputs stop with `REPLAY_INPUT_HASH_MISMATCH`; the check writes
+nothing. It uses the existing `dependency_resolution` declaration, not arbitrary
+historical source manifests. It does not authenticate the source or prevent a
+trusted workspace owner from changing inputs after the check.
+
 The builder records these delivered resolution inputs separately from its
 non-delivered `build_inputs`. Static checks and hashes do not prove npm executed,
 that an image is available, or that the package builds or starts. Keep build,
