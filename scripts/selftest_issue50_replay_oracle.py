@@ -33,7 +33,8 @@ def finding(commands: list[str]) -> dict:
 
 class ReplayOracleTests(unittest.TestCase):
     def replay(self, *, output: str = "no response marker", status: int = 0,
-               language: str = "en-US", command: str | None = None):
+               language: str = "en-US", command: str | None = None,
+               project_runs: list[str] | None = None):
         with tempfile.TemporaryDirectory(prefix="zhulong-replay-oracle-") as raw:
             root = Path(raw)
             evidence = root / "attachments/evidence"
@@ -49,6 +50,7 @@ class ReplayOracleTests(unittest.TestCase):
             docker.write_text(
                 "#!" + sys.executable + "\nimport json, os, sys\n"
                 "with open(os.environ['CALL_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "with open(os.environ['PROJECT_LOG'], 'a') as f: f.write(json.dumps(os.environ.get('COMPOSE_PROJECT_NAME', '')) + '\\n')\n"
                 "if 'run' in sys.argv[1:]:\n"
                 "    print(os.environ['CASE_OUTPUT'])\n"
                 "    sys.exit(int(os.environ['CASE_STATUS']))\n", encoding="utf-8")
@@ -60,11 +62,14 @@ class ReplayOracleTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith("ZHULONG_RECORDING_")}
             env.update(PATH=str(fakebin) + os.pathsep + str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", ""),
                        CASE_OUTPUT=output, CASE_STATUS=str(status), CALL_LOG=str(root / "calls.jsonl"),
+                       PROJECT_LOG=str(root / "projects.jsonl"),
                        REVIEWER_PAUSE_SHORT="0", REVIEWER_PAUSE_LONG="0")
             result = subprocess.run(["/bin/sh", str(script), "quick", "docker"], env=env,
                                     cwd=root, text=True, capture_output=True, timeout=30)
             self.assertEqual(history.read_bytes(), before)
             calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+            if project_runs is not None:
+                project_runs.extend(json.loads(line) for line in (root / "projects.jsonl").read_text().splitlines())
             return result, (evidence / "replay-runtime-output.log").read_text(), calls
 
     def test_descriptions_and_history_do_not_prove_success(self):
@@ -72,6 +77,92 @@ class ReplayOracleTests(unittest.TestCase):
             with self.subTest(language=language):
                 result, runtime, _ = self.replay(language=language)
                 self.assertNotEqual(result.returncode, 0, runtime)
+
+    def test_generated_compose_project_is_fresh_and_fixed_overrides_are_removed(self):
+        projects = []
+        for _ in range(2):
+            observed = []
+            result, _, calls = self.replay(
+                output=MARKER, project_runs=observed,
+                command="docker compose -p shared --project-name=also-shared -f attachments/compose.yaml run --rm attacker")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run = next(args for args in calls if "run" in args)
+            self.assertNotIn("-p", run)
+            self.assertFalse(any(arg.startswith("--project-name") for arg in run))
+            self.assertNotIn("shared", run)
+            self.assertRegex(observed[-1], r"^zhulong-replay-[0-9a-f]{32}$")
+            projects.append(observed[-1])
+        self.assertNotEqual(projects[0], projects[1])
+
+    def test_generated_replay_does_not_require_an_external_source_tree(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            for command in (
+                'ZHULONG_SOURCE_DIR=${ZHULONG_SOURCE_DIR:?set source tree} docker compose -f attachments/compose.yaml up -d app',
+                'SOURCE_DIR="${SOURCE_DIR:?set source tree}"',
+                ': "${ZHULONG_SOURCE_DIR:?set source tree}"',
+            ):
+                with self.subTest(command=command):
+                    with self.assertRaisesRegex(SystemExit, "REPLAY_PROVISIONING_UNSUPPORTED"):
+                        renderer.build_generated_recording_shell(finding([command]), "en-US", {}, {})
+                    for line in (command, 'run_logged_command ' + renderer.shell_quote(command)):
+                        with self.assertRaisesRegex(SystemExit, "REPLAY_PROVISIONING_UNSUPPORTED"):
+                            validator.validate_root_script_static_artifact_paths(root / 'run-demo.sh', root, line)
+            # Double-quoted POSIX \$ inside run_logged_command is also rejected; heredoc display text is not.
+            with self.assertRaisesRegex(SystemExit, "REPLAY_PROVISIONING_UNSUPPORTED"):
+                validator.validate_root_script_static_artifact_paths(
+                    root / 'run-demo.sh', root,
+                    'run_logged_command "ZHULONG_SOURCE_DIR=\\${ZHULONG_SOURCE_DIR:?set} docker compose up -d"\n',
+                )
+            snippet_finding = finding(["docker run --rm fixture:local true"])
+            snippet_finding["code_context"][0]["snippet"] = ': "${SOURCE_DIR:?required by target build script}"'
+            generated = renderer.build_generated_recording_shell(snippet_finding, "en-US", {}, {})
+            validator.validate_root_script_static_artifact_paths(root / 'run-demo.sh', root, generated)
+            self.assertIn("REPLAY_PROVISIONING_UNSUPPORTED", validator.COLLECTABLE_ISSUE_CODES)
+
+    def test_wait_qualification_excludes_oneshot_service_without_healthcheck(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            image = "fixture@sha256:" + "a" * 64
+            (root / "compose.yaml").write_text(json.dumps({"services": {
+                "app": {"image": image, "healthcheck": {"test": ["CMD", "true"]}},
+                "oneshot": {"image": image, "command": ["true"]},
+            }}))
+            for args in (("up", "--wait"), ("up", "--wait", "oneshot")):
+                with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "REPLAY_HEALTHCHECK_MISSING"):
+                    validator.validate_replay_compose_inputs(root, list(args), require_standalone=True)
+            validator.validate_replay_compose_inputs(root, ["up", "--wait", "app"], require_standalone=True)
+            validator.validate_replay_compose_inputs(root, ["run", "--rm", "oneshot"], require_standalone=True)
+
+    def test_project_scoping_preserves_files_and_container_literals(self):
+        for command in (
+            "docker compose -p fixed -f 'attachments/test compose.yaml' run --rm attacker sh -c 'echo $TARGET | cat'",
+            "docker compose --project-name=fixed --file=attachments/compose.yaml down --volumes",
+            "docker-compose --project-name fixed -f attachments/compose.yaml ps",
+        ):
+            scoped = renderer.replay_project_command(command)
+            self.assertNotIn("fixed", scoped)
+            self.assertNotIn("--project-name", scoped)
+        for bad in ("docker compose -p", "docker compose -p -f file.yaml run attacker",
+                    "docker compose -pshared run attacker", "docker compose --project-name= -f file.yaml run attacker",
+                    "docker compose down; echo unsafe",
+                    "COMPOSE_PROJECT_NAME=shared docker compose run attacker",
+                    "export COMPOSE_PROJECT_NAME=shared; docker compose run attacker",
+                    "FOO=1 COMPOSE_PROJECT_NAME=shared docker compose run attacker"):
+            with self.subTest(command=bad), self.assertRaises(SystemExit):
+                renderer.replay_project_command(bad)
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            (root / "attachments").mkdir()
+            (root / "attachments/compose.yaml").write_text(json.dumps({"services": {
+                "app": {"image": "fixture@sha256:" + "a" * 64, "healthcheck": {"test": ["CMD", "true"]}},
+            }}), encoding="utf-8")
+            sa_finding = finding(["docker compose --project-name=shared -f attachments/compose.yaml up -d app"])
+            artifact = {"output_name": "run-demo.sh", "generator": "reviewer-recording-shell", "generator_options": {"modes": ["quick"]}}
+            sa_finding["bundle_root_artifacts"] = [artifact]
+            (root / "findings.json").write_text(json.dumps({"findings": [sa_finding]}), encoding="utf-8")
+            (root / "run-demo.sh").write_text(renderer.build_generated_recording_shell(sa_finding, "en-US", {}, artifact), encoding="utf-8")
+            validator.validate_standalone_replay_inputs(root)
 
     def test_command_text_is_not_observed_output(self):
         result, _, _ = self.replay(command=f"docker run --rm fixture:local echo {MARKER}")

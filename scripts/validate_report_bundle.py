@@ -944,6 +944,7 @@ COLLECTABLE_ISSUE_CODES = {
     "SOURCE_BINDING_MISSING",
     "SOURCE_REF_MISMATCH",
     "BUILD_MANIFEST_INVALID",
+    "REPLAY_PROVISIONING_UNSUPPORTED",
 }
 COPIED_REPLAY_SOURCE_KINDS = {"copied_successful_transcript", "historical_successful_transcript"}
 BUILD_MANIFEST_LEGACY_PATH_FIELDS = (
@@ -5293,6 +5294,20 @@ def static_artifact_paths_from_shell_line(line: str) -> list[tuple[str, str]]:
 
 
 def validate_root_script_static_artifact_paths(script_path: Path, bundle_dir: Path, text: str) -> None:
+    from render_confirmed_vuln_docx import requires_external_replay_source
+    for line in logical_shell_lines("\n".join(shell_code_lines(text))):
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = []
+        if words[:1] == ["run_logged_command"] and len(words) >= 2:
+            command = words[1]
+            if line.strip()[len("run_logged_command"):].lstrip().startswith('"'):
+                command = command.replace(r"\$", "$")
+        else:
+            command = line
+        if requires_external_replay_source(command):
+            fail("REPLAY_PROVISIONING_UNSUPPORTED: deliver the source inside the bundle instead of requiring SOURCE_DIR", code="REPLAY_PROVISIONING_UNSUPPORTED")
     for line in logical_shell_lines(text):
         if not ("docker" in line or "compose" in line or "python" in line or "node" in line or "bash" in line or "sh" in line):
             continue
@@ -5490,6 +5505,8 @@ def validate_replay_compose_inputs(bundle_dir: Path, tokens: list[str], *, requi
             if option in {"-f", "--file"}:
                 files.append(tokens[index + 1])
             index += 2
+        elif option.startswith("--project-name=") and option.split("=", 1)[1]:
+            index += 1
         elif option.startswith("--file="):
             files.append(option.split("=", 1)[1])
             index += 1

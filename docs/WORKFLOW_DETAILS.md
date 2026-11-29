@@ -426,6 +426,16 @@ The generator rejects proof commands explicitly referring to `replay-output.log`
 These checks do not establish that a response proves the claimed impact; the
 source-bound verifier and validity review still own that decision.
 
+Generated direct Compose commands share a fresh `COMPOSE_PROJECT_NAME` for each
+helper invocation. The renderer removes fixed `-p`/`--project-name` overrides so
+separate invocations do not reuse the same project. This scopes Compose-managed
+resources, not explicit `container_name` values, external resources or handwritten
+shell wrappers. It adds no automatic cleanup action.
+
+Required `SOURCE_DIR`/`ZHULONG_SOURCE_DIR` guards are rejected by the generator
+and ordinary script validation. Deliver the required source in the bundle and
+refer to its bundle-local path instead.
+
 `bundle-build-manifest.json` is build provenance. New manifests keep build-only
 inputs in `build_inputs[]` and staging/final locations in `promotion`, marked as
 workspace-relative metadata with `delivered=false`. `status.static_validation`
@@ -452,6 +462,10 @@ Generated detached Compose startup waits for enabled service healthchecks using
 (1–600 seconds, default 30), independently of visual pauses or quick mode.
 Startup or wait failure stops replay before subsequent proof commands. A Compose
 version without the required wait options fails rather than skipping the wait.
+When a Compose file also defines one-shot services, list only the long-running
+healthchecked services in `up --wait` and run one-shot tasks in separate steps.
+Validation rejects selected services without an enabled healthcheck; actual
+startup and exit behavior still need runtime verification.
 
 Static validation does not execute builds or replay, resolve every Dockerfile
 dependency, or interpret arbitrary shell wrappers. Handwritten scripts still

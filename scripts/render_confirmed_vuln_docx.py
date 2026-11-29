@@ -970,6 +970,48 @@ def has_shell_operator_or_expansion(command: str) -> bool:
     return False
 
 
+def requires_external_replay_source(command: str) -> bool:
+    return bool(re.match(
+        r'^\s*(?:(?:export\s+)?(?:ZHULONG_)?SOURCE_DIR\s*=\s*"?|:\s*"?)'
+        r'\$\{(?:ZHULONG_)?SOURCE_DIR:\?', command
+    ))
+
+
+def replay_project_command(command: str) -> str:
+    if requires_external_replay_source(command):
+        raise SystemExit("REPLAY_PROVISIONING_UNSUPPORTED: deliver the source inside the bundle instead of requiring SOURCE_DIR")
+    if re.match(r"^\s*(?:(?:env|export)\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*COMPOSE_PROJECT_NAME=", command):
+        raise SystemExit("REPLAY_PROVISIONING_UNSUPPORTED: generated replay owns its Compose project name")
+    if not re.match(r"^\s*docker(?:\s+compose|-compose)\s", command):
+        return command
+    if has_shell_operator_or_expansion(command):
+        raise SystemExit("REPLAY_STARTUP_INVALID: use a separate literal Compose command")
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        raise SystemExit("REPLAY_STARTUP_INVALID: malformed Compose command") from None
+    cursor = 2 if tokens[:2] == ["docker", "compose"] else 1
+    scoped = tokens[:cursor]
+    while cursor < len(tokens) and tokens[cursor].startswith("-"):
+        option = tokens[cursor]
+        if option in {"-p", "--project-name", "-f", "--file"}:
+            if cursor + 1 >= len(tokens) or tokens[cursor + 1].startswith("-"):
+                raise SystemExit("REPLAY_STARTUP_INVALID: missing Compose context option value")
+            if option in {"-f", "--file"}:
+                scoped.extend(tokens[cursor:cursor + 2])
+            cursor += 2
+        elif option.startswith("--project-name="):
+            if not option.split("=", 1)[1]:
+                raise SystemExit("REPLAY_STARTUP_INVALID: missing Compose context option value")
+            cursor += 1
+        elif option.startswith("--file="):
+            scoped.append(option)
+            cursor += 1
+        else:
+            raise SystemExit("REPLAY_PROVISIONING_UNSUPPORTED: use explicit -f files and a direct Compose action")
+    return shlex.join(scoped + tokens[cursor:])
+
+
 def replay_startup_command(command: str) -> str:
     """Use Compose's bounded readiness wait for generated detached startup."""
     if re.match(r"^\s*docker\s+(?:container\s+)?run\s", command):
@@ -1442,7 +1484,7 @@ def build_generated_recording_shell(
     generated_commands: list[str] = []
     for step in steps:
         generated_commands.extend(
-            rewrite_command_for_bundle(command, path_map)
+            replay_project_command(rewrite_command_for_bundle(command, path_map))
             for command in ensure_list(step.get("commands") or step.get("command"))
         )
     if any("replay-output.log" in command for command in generated_commands):
@@ -1924,7 +1966,7 @@ def build_generated_recording_shell(
     for idx, step in enumerate(steps, start=1):
         step_title = localized_script_step(step, idx, language)
         step_details = localized_script_details(step, language, path_map)
-        commands = [rewrite_command_for_bundle(command, path_map) for command in ensure_list(step.get("commands") or step.get("command"))]
+        commands = [replay_project_command(rewrite_command_for_bundle(command, path_map)) for command in ensure_list(step.get("commands") or step.get("command"))]
         evidence = localized_script_evidence(step, language)
         script_lines.append(f"    announce_step {shell_quote(f'{idx}/{max(total_steps, 1)}')} {shell_quote(step_title)}")
         for detail in step_details:
@@ -1975,6 +2017,9 @@ def build_generated_recording_shell(
         "        echo 'REPLAY_TOOL_UNAVAILABLE: Python 3 is required for portable reviewer output; install it before replay.' >&2",
         "        exit 1",
         "    fi",
+        "",
+        '    COMPOSE_PROJECT_NAME="zhulong-replay-$(python3 -c \'import secrets; print(secrets.token_hex(16))\')"',
+        "    export COMPOSE_PROJECT_NAME",
         "",
         "    if ! docker_ready; then",
         f"        echo {shell_quote(strings['docker_unavailable'])} >&2",

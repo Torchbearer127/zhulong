@@ -327,6 +327,14 @@ bash <audit-workspace>/bin/check_omc_runtime.sh --json
 `replay-output.log`；直接调用 Compose `run` 时会显式加入 `--build`，避免复用旧的攻击镜像。
 这些检查不判断响应是否足以证明所声称的影响；这一判断仍由绑定源码的独立核验和有效性审查负责。
 
+生成的直接 docker compose 命令在每次辅助脚本运行时共用一个新的 `COMPOSE_PROJECT_NAME`。
+渲染器会移除固定的 `-p`、`--project-name` 参数，避免不同次运行复用同一项目。
+这只隔离 docker compose 按项目管理的资源，不包括显式指定的 `container_name`、外部资源
+或手写脚本封装，也不会增加自动清理操作。
+
+生成器和普通脚本校验会拒绝 `SOURCE_DIR`、`ZHULONG_SOURCE_DIR` 的必填前置写法。
+所需源码应随漏洞包交付，命令中使用包内路径。
+
 `bundle-build-manifest.json` 是构建来源记录。新的构建清单会把仅用于构建的输入放在
 `build_inputs[]`，把暂存/最终位置放在 `promotion`，并标记为
 `delivered=false` 的工作区相对元数据。`status.static_validation` 与
@@ -350,6 +358,9 @@ bash <audit-workspace>/bin/check_omc_runtime.sh --json
 `ZHULONG_READY_TIMEOUT_SECONDS` 设置，默认 30 秒，可设为 1–600 秒；展示停顿和
 快速模式不会改变这个上限。启动或等待失败，脚本就会停止，不再执行后续复现命令。
 docker compose 版本不支持这些等待参数时，脚本同样报错停止，不会跳过等待。
+编排文件还包含一次性任务时，`up --wait` 应只列出需要持续运行且启用健康检查的服务，
+一次性任务另起步骤执行。校验器会拒绝等待未启用健康检查的服务；实际启动和退出行为
+仍需运行验证。
 
 静态校验不会运行构建或复现命令，也不能检查 Dockerfile 的全部依赖或任意写法的
 脚本封装。手写脚本仍需人工核对。例如，当前编排输入检查无法识别未加引号的
