@@ -12,6 +12,10 @@ attacker-controlled API, CLI, UI, RPC, or library entrypoint.
 
 ## Working path
 
+For Web/API targets, read `assets/references/attacker-container-pattern.md` for
+the controlled-wrapper scope and manual service prerequisites. A context-plan
+selection does not authorize native Docker commands or extend verifier support.
+
 1. Prefer `scripts/run_verification_case.sh`; its stable outcomes include
    `rejected_unsafe_sandbox`, blocked states, and `confirmed_in_docker`.
    In R2 it first requires a synchronized canonical
@@ -21,6 +25,10 @@ attacker-controlled API, CLI, UI, RPC, or library entrypoint.
    once, then reuses that stage for registry validation, retry/start/result
    events, and compare-and-swap checks. The PoC command starts only after a
    revision-bound same-stage start event commits.
+   To enter the stage, use `<audit-workspace>/bin/write-audit-event.py` (source:
+   `scripts/write_audit_event.py`) with explicit intent and revision, following
+   the allowed edges in `docs/runner-contracts/audit-state-protocol-r2.md`.
+   Do not skip prerequisites or edit the derived state view to satisfy this check.
 2. A function-level, source-level, simulated, or container-local result is
    supporting evidence only. Confirmation requires accepted attacker input,
    entrypoint-to-sink path, Docker oracle, independent verifier verdict, and

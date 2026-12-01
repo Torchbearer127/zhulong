@@ -105,6 +105,15 @@ Candidate → verifier verdict → disposition → confirmed bundle validation �
 workspace finalization remains the authority chain. A stage result, context
 plan, handoff, or summary never replaces it.
 
+Stage writes use `<audit-workspace>/bin/write-audit-event.py` (source:
+`scripts/write_audit_event.py`). Read the validated current stage/status/revision,
+choose an explicit `--transition-kind`, and bind the write with
+`--expected-state-revision N`. Same-stage observations use
+`--stage current --status current --transition-kind observe`. For legal
+successors and recovery, read `docs/runner-contracts/audit-state-protocol-r2.md`
+and its authoritative policy links. Never edit `stage-status.json` to advance
+work; a stage write cannot satisfy an artifact or authority gate.
+
 ## Context planning and phase references
 
 Generate a deterministic advisory context plan with:

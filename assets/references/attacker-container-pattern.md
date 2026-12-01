@@ -1,66 +1,60 @@
 # Attacker Container Pattern
 
-Use this pattern whenever the target service can be run in Docker but the PoC would otherwise be launched from the host.
+Use this reference for Web/API verification and severity review when a PoC
+needs to send traffic to a target service. Keep exploit delivery inside an
+isolated container, not the host shell. This is reading guidance, not execution
+authority or a claim that every Web deployment is supported.
 
-## Goal
+## Authorized Entry Point And Current Scope
 
-Run exploit delivery from a disposable container on the same Docker network as the target service.
+The Tool Registry marks the raw Docker CLI `prohibited`: it has no active
+effects, controlled wrapper, or confirmation authority. Only the registered
+`scripts/run_verification_case.sh` (workspace adapter
+`bin/run-verification-case.sh`) may produce Docker oracle material under this
+verification contract. Do not replace it with native Docker commands, an
+interactive container shell, or a host-side PoC when it rejects a case.
 
-This keeps:
+| Entry point | Supported scope | Boundary |
+| --- | --- | --- |
+| Controlled wrapper, `docker-run` | One bounded container command; network defaults to `none`, with `bridge` or a static non-host custom network available when reviewed service traffic is necessary. | It does not start the target application or provision its network. |
+| Controlled wrapper, `docker-compose` | One selected service from pinned workspace-local inputs, under the closed sandbox subset. | Network is forced to `none`; no `depends_on`, build, external resources, or arbitrary mounts. This is not a multi-service Web stack launcher. |
+| Fresh independent verifier, `verify_candidate.py --execute` | Candidate R2, ordinary `runtime.type=docker`, network `none`, local sha256-pinned image, and `log_pattern`. | HTTP or Compose execution is unsupported; a wrapper run on a service network does not extend this scope. |
 
-- payload execution off the host
-- PoC dependencies isolated
-- verification logs easier to preserve
+For the full contracts, see
+[`tool-effects-execution-boundaries-r1.md`](../../docs/runner-contracts/tool-effects-execution-boundaries-r1.md),
+[`independent-verifier-r1.md`](../../docs/runner-contracts/independent-verifier-r1.md),
+and the sandbox policy in
+[`WORKFLOW_DETAILS.md`](../../docs/WORKFLOW_DETAILS.md).
 
-## Default Layout
+## Manual Prerequisites And Blockers
 
-Create:
+Before planning service traffic, a human must arrange and review the target
+service, readiness conditions, suitable local/cached attacker image, and exact
+non-host Docker network through separately authorized infrastructure handling.
+The wrapper does not automate these prerequisites, and this reference grants
+no native Docker authority for preparing them. Record the tested source,
+deployment/configuration, non-secret authentication prerequisites and privilege
+level, resource ownership, and remaining blockers. Never record credential or
+token values. Never assume that an existing service or network is safe to use
+merely because its name is known.
 
-```text
-<audit-workspace>/
-├── docker/
-│   ├── attacker-container/
-│   │   ├── Dockerfile
-│   │   └── docker-compose.attacker.yml
-├── poc/
-└── evidence/
-```
+The files under `assets/attacker-container/` are legacy scaffolding, not an
+approved controlled-wrapper recipe. In particular, their build, interactive
+shell, writable evidence mount, interpolation, and external-network settings
+do not satisfy the current Compose subset. Do not copy and execute them as a
+verification path or relax preflight to make them pass.
 
-Copy the reusable files from:
+If service setup, image availability, isolation, or the independent verifier's
+entrypoint support is missing, preserve the candidate and record
+`blocked_entrypoint_verification` with the missing prerequisite and a bounded
+resume step. Manual preparation alone does not clear a verifier limitation.
+Do not issue a synthetic verdict, treat dry-run output as reproduction, or
+promote the case into `confirmed/`.
 
-- `assets/attacker-container/Dockerfile`
-- `assets/attacker-container/docker-compose.attacker.yml`
+## Controlled Wrapper Case
 
-## Basic Usage
-
-If the project's compose file already creates the application service and network:
-
-1. Run `scripts/bootstrap_verification_workspace.sh --target-dir /path/to/repo`
-2. Set `TARGET_NETWORK` to the compose network name if needed
-3. Start the application container first
-4. Start the attacker container
-5. Enter the attacker container and run the PoC there
-
-Example:
-
-```bash
-bash scripts/bootstrap_verification_workspace.sh --target-dir /path/to/repo
-docker compose up -d --build app
-TARGET_NETWORK=target_default docker compose -f docker-compose.yml -f <audit-workspace>/docker/docker-compose.attacker.yml up -d attacker
-TARGET_NETWORK=target_default docker compose -f docker-compose.yml -f <audit-workspace>/docker/docker-compose.attacker.yml exec attacker bash
-```
-
-From inside the attacker container, run:
-
-- `curl` probes
-- Python PoCs
-- Node.js PoCs
-- `ffuf`, `sqlmap`, or other tools if you intentionally install them into the attacker image
-
-## Verification Runner Contract
-
-Prefer the reusable runner for individual verification cases when a case can be
-expressed as a Docker or Docker Compose command:
+Only after the prerequisites and workflow gates are satisfied, a reviewed
+single-container case can use the workspace adapter:
 
 ```bash
 bash <audit-workspace>/bin/run-verification-case.sh \
@@ -70,82 +64,53 @@ bash <audit-workspace>/bin/run-verification-case.sh \
   --image <local-or-cached-attacker-image> \
   --timeout-seconds 300 \
   --expected-oracle <token-or-regex> \
-  --network <target-docker-network> \
-  -- <container command...>
+  --network <reviewed-target-docker-network> \
+  -- <bounded-container-command...>
 ```
 
-The runner writes structured evidence to
-`<audit-workspace>/evidence/<case-id>/`, including `stdout.log`, `stderr.log`,
-`command.json`, and `verification-result.json`.
+Omit the service network option for cases that need no traffic; the default is
+`none`. This networked wrapper example is not an independent-verifier command.
+Image policy is local-first; `--pull-if-missing` requires separately acceptable
+network access and is not a workaround for an unsuitable image.
 
-Stable runner labels:
+Both wrapper modes enforce a host-owned bounded memory/CPU/PID policy and exact
+case cleanup. Docker-run defaults to a read-only root filesystem; it drops
+capabilities and sets no-new-privileges. Default PoC and evidence mounts are
+read-only; writable container output is a bounded, non-authoritative
+`/workspace/output` tmpfs.
+Compose uses pinned input bytes and a host-owned override, enforces network
+`none`, and permits only the documented target/PoC read-only host binds and
+fixed output tmpfs. Service-level settings cannot override the host policy.
+Privileged mode, host namespaces, Docker sockets, host-root mounts, and unsafe
+flags remain rejected. Do not mount writable evidence or authority files.
 
-- `blocked_state_precondition`
-- `blocked_authority_event_commit`
-- `blocked_docker_unavailable`
-- `blocked_missing_image`
-- `failed_timeout`
-- `failed_resource_limit`
-- `rejected_unsafe_sandbox`
-- `rejected_not_reproducible`
-- `confirmed_in_docker`
+## State And Evidence
 
-For an R2 workspace, the runner reads the canonical journal/state snapshot
-before any Docker CLI call. Only `verification/running` or
-`severity_escalation/running`, or an explicitly retried blocked state in either
-stage, may proceed. A wrong, missing, stale, corrupt, symlinked, or
-protocol-mismatched R2 state returns
-`VERIFICATION_STATE_PRECONDITION_FAILED`, records
-`docker_invoked=false` and `oracle_matched=false`, and leaves journal/state
-bytes unchanged. The runner never advances triage or another workflow stage;
-it captures the validated stage and revision once and binds registry, retry,
-start, result, blocked, and CAS operations to that captured stage.
+For R2, before any Docker CLI call the wrapper requires a synchronized canonical
+`verification/running` or `severity_escalation/running` state, or an explicit
+blocked retry in that same stage. It captures the stage and revision once and
+binds registry checks and retry/start/result events to them. The same-stage
+start event must commit before the PoC command runs. Wrong, missing, stale,
+corrupt, symlinked, or protocol-mismatched state fails closed without silently
+advancing triage or creating synthetic state. R1 remains legacy-compatible.
 
-Docker daemon and image checks are non-PoC prerequisites. After they pass, an
-R2 run commits a same-stage `verification_case_started` observation for the
-captured workflow stage with
-revision and source-state checks before starting the actual PoC container
-command. Confirmed and not-reproduced results remain same-stage observations;
-blocked results use the captured stage's `running -> blocked` transition; an
-explicit blocked retry records resume in that same stage before start. If the
-start event fails, no PoC command runs. If a result event fails after Docker,
-the wrapper exits nonzero and preserves both the Docker evidence status and
-`authority_event_committed=false`.
+Host-owned evidence under `evidence/<case-id>/` includes `stdout.log`,
+`stderr.log`, `command.json`, `verification-result.json`, and lifecycle evidence.
+The host observes exit, timeout, and signal outcomes and verifies exact
+case-owned cleanup. Container output cannot overwrite those facts. An event
+commit or cleanup failure is a nonzero wrapper failure even if an oracle matched.
 
-Legacy R1 behavior remains compatible. A workspace with no state files is not
-silently upgraded to R2; any unavailable result-event authority remains an
-explicit wrapper failure rather than creating synthetic journal/state files.
+Stable wrapper outcomes include `blocked_state_precondition`,
+`blocked_authority_event_commit`, `blocked_docker_unavailable`,
+`blocked_missing_image`, `failed_timeout`, `failed_resource_limit`,
+`rejected_unsafe_sandbox`, `rejected_not_reproducible`, and
+`confirmed_in_docker`. Rejected, blocked, timed-out, resource-limited, or dirty
+cases stay out of `confirmed/`. Before retrying a timeout, review readiness
+waits, network blocking, loops, and interactive prompts.
 
-`rejected_unsafe_sandbox` means the local preflight blocked privileged mode,
-host network, host PID, Docker socket mounts, or host-root mounts before Docker
-execution. It is a verification safety guard, not vulnerability confirmation;
-rewrite the verification container or script and keep the case out of
-`confirmed/`.
-
-Timeouts are not generic failures. If a case returns `failed_timeout`, inspect
-the PoC for service readiness waits, network blocking, infinite loops, or
-interactive prompts before retrying.
-
-For `docker-run`, the runner defaults to memory, CPU, and pids limits,
-read-only root filesystem, dropped capabilities, no-new-privileges, and an
-explicit network setting. The default network is `none`; set `--network` to the
-target Docker network only when the verification needs service traffic.
-For `docker-compose`, resource limits are managed by the Compose files rather
-than by docker-run command-line defaults. Add service-level limits to the
-Compose recipe when a verification case needs strict bounds.
-
-Image policy remains local-first: use a suitable local or cached image when
-available. Use `--pull-if-missing` only when a network pull is acceptable and no
-local image is suitable.
-
-Runner evidence does not change the confirmed bundle contract. Copy relevant
-runner evidence into the final bundle's `attachments/` only after Docker
-confirmation succeeds, and keep blocked, timed-out, resource-limited, or
-rejected cases out of `confirmed/`.
-
-## Rules
-
-- Do not send exploit traffic from the host shell if the traffic can instead be sent from the attacker container.
-- Mount only the `poc/` and `evidence/` directories into the attacker container unless more is required.
-- Keep the attacker container disposable. Rebuild or recreate it between materially different exploit attempts if contamination may affect results.
-- Mention in the final report that the PoC was executed from the attacker container inside Docker.
+Even `confirmed_in_docker` from this wrapper is only Docker oracle material.
+It does not write an independent verdict, disposition, confirmed bundle, or
+completion fact. Confirmation and any severity upgrade still require supported
+attacker-entrypoint evidence, source-bound validity and impact review, an
+independent verifier verdict, disposition, and bundle validation. Never infer
+stronger impact from network reachability or a success marker alone.

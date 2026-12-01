@@ -130,6 +130,36 @@ code，且不追加 journal 或替换 state view。
 `--stage current --status current` 简写。它不是 event-name 推断：writer 在同一把锁内将其
 展开为实际的 stage/status 并写入完整 event；其他跨阶段 intent 不可用该简写。
 
+### 阶段写入与拒绝后的恢复
+
+阶段写入的规范入口是工作区内的 `bin/write-audit-event.py`，对应源码
+[`scripts/write_audit_event.py`](../../scripts/write_audit_event.py)。先用
+`scripts/recover_audit_state.py --workspace-dir <audit-workspace> --check --json`
+只读校验日志与视图的一致性，再读取有效视图中的 `stage`、`status` 和 `state_revision`。
+根据当前状态选择上文的阶段内操作；跨阶段操作只使用
+[`FORWARD_STAGE_EDGES` / `RETURN_STAGE_EDGES`](../../scripts/audit_transition_policy.py)
+中当前阶段对应的后续阶段，`skip` 还受 `OPTIONAL_STAGES` 限制。
+
+例如，完成实际的 intake 前提后，从已校验的 `intake/running` 前进到 `recon/running`：
+
+```bash
+python3 <audit-workspace>/bin/write-audit-event.py \
+  --workspace-dir <audit-workspace> --event recon_started \
+  --stage recon --status running --transition-kind advance \
+  --expected-state-revision <current-revision> --message "Begin source-bound Recon." --json
+```
+
+同阶段观察使用 `--stage current --status current --transition-kind observe`，并同样绑定
+当前修订号。暂停或阻塞只能在解决前提后按 `resume` 的证据要求恢复；不要把 `observe` 当作恢复。
+`scripts/finalize_stage.py` 仍负责登记受约束的阶段结果，工作区完成仍由原有工作区收尾门禁
+决定。阶段写入不代替候选、独立核验、docker、处置、漏洞包或完成门槛。
+
+非法阶段边的诊断会列出该转换类型允许的后续阶段；列表来自同一份策略，不授予执行权限。
+结构校验失败仍返回 `EVENT_VALIDATION_FAILED`，并给出 `field_path` 和 `validator_code`；
+诊断只包含规范字段路径或未知属性所在的父对象路径，不回显输入值或未知属性名。
+验证前置拒绝会明确指向 `bin/write-audit-event.py`，但不会自行推进阶段或执行 docker。
+拒绝后先修正对应前提，再按当前修订号重试；不要手工编辑状态视图或绕过阶段与证据门槛。
+
 ### 旧 R2 前缀与 R1
 
 较早的 schema-valid R2 records 没有上述完整 metadata 集合，仍保持可读且在 JSONL 校验输出中

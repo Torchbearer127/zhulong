@@ -448,6 +448,10 @@ Use this checklist before publishing a tagged open-source release of Zhulong
 - [ ] Every phase reference is a safe catalog baseline module and no phase reference triggers dogfood/template/example scope rejection.
 - [ ] Context fixture goldens and source/Claude/Codex plans include the new phase baseline references byte-for-byte.
 - [ ] Root Skill measurements report actual lines, bytes, Unicode characters, and whitespace-split words; phase-reference lines are reported separately.
+- [ ] Lifecycle docs name `bin/write-audit-event.py` and the authoritative stage
+  policy. Offline recovery-diagnostic fixtures retain stable rejection codes,
+  journal/state bytes, policy-derived successors, schema-owned field paths,
+  sensitive-value redaction, and zero-Docker precondition rejection.
 
 ## 6. Optional Final Recording Gate
 

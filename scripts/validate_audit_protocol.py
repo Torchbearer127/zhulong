@@ -125,10 +125,11 @@ WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
 class ProtocolValidationError(Exception):
-    def __init__(self, code: str, message: str, *, line: int | None = None) -> None:
+    def __init__(self, code: str, message: str, *, line: int | None = None, field_path: str = "$") -> None:
         self.code = code
         self.message = message
         self.line = line
+        self.field_path = field_path
         super().__init__(message)
 
 
@@ -193,8 +194,8 @@ def sha256_digest(raw: bytes) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def fail(code: str, message: str, *, line: int | None = None) -> None:
-    raise ProtocolValidationError(code, message, line=line)
+def fail(code: str, message: str, *, line: int | None = None, field_path: str = "$") -> None:
+    raise ProtocolValidationError(code, message, line=line, field_path=field_path)
 
 
 def read_regular_bytes(path: Path, *, unsafe_code: str, missing_ok: bool = False) -> bytes | None:
@@ -264,6 +265,7 @@ def require_fields(document: dict[str, Any], required: set[str], label: str) -> 
         fail(
             "MISSING_REQUIRED_FIELD",
             f"{label} is missing required field(s): {', '.join(missing)}",
+            field_path=(label if label.startswith("$") else "$") + "." + missing[0],
         )
 
 
@@ -273,6 +275,7 @@ def reject_unknown(document: dict[str, Any], allowed: set[str], label: str) -> N
         fail(
             "UNEXPECTED_PROPERTY",
             f"{label} has unexpected property/properties: {', '.join(unknown)}",
+            field_path=label if label.startswith("$") else "$",
         )
 
 
@@ -284,53 +287,53 @@ def require_string(
     allow_empty: bool = False,
 ) -> str:
     if not isinstance(value, str):
-        fail("INVALID_FIELD_TYPE", f"{label} must be a string")
+        fail("INVALID_FIELD_TYPE", f"{label} must be a string", field_path=label)
     if not allow_empty and not value.strip():
-        fail("INVALID_FIELD_VALUE", f"{label} must be a non-empty string")
+        fail("INVALID_FIELD_VALUE", f"{label} must be a non-empty string", field_path=label)
     if max_length is not None and len(value) > max_length:
-        fail("INVALID_FIELD_VALUE", f"{label} exceeds the maximum length of {max_length}")
+        fail("INVALID_FIELD_VALUE", f"{label} exceeds the maximum length of {max_length}", field_path=label)
     return value
 
 
 def require_int(value: Any, label: str, *, minimum: int) -> int:
     if type(value) is not int:
-        fail("INVALID_FIELD_TYPE", f"{label} must be an integer")
+        fail("INVALID_FIELD_TYPE", f"{label} must be an integer", field_path=label)
     if value < minimum:
-        fail("INVALID_FIELD_VALUE", f"{label} must be greater than or equal to {minimum}")
+        fail("INVALID_FIELD_VALUE", f"{label} must be greater than or equal to {minimum}", field_path=label)
     return value
 
 
 def require_enum(value: Any, allowed: set[str], label: str, code: str) -> str:
     text = require_string(value, label, max_length=128)
     if text not in allowed:
-        fail(code, f"{label} must be one of: {', '.join(sorted(allowed))}")
+        fail(code, f"{label} must be one of: {', '.join(sorted(allowed))}", field_path=label)
     return text
 
 
 def validate_logical_id(value: Any, label: str) -> str:
     text = require_string(value, label, max_length=128)
     if not LOGICAL_ID_RE.fullmatch(text):
-        fail("INVALID_LOGICAL_ID", f"{label} must be a portable logical identifier")
+        fail("INVALID_LOGICAL_ID", f"{label} must be a portable logical identifier", field_path=label)
     return text
 
 
 def validate_event_name(value: Any, label: str) -> str:
     text = require_string(value, label, max_length=128)
     if not EVENT_NAME_RE.fullmatch(text):
-        fail("INVALID_EVENT_NAME", f"{label} must be a lower-snake-case identifier")
+        fail("INVALID_EVENT_NAME", f"{label} must be a lower-snake-case identifier", field_path=label)
     return text
 
 
 def validate_utc_timestamp(value: Any, label: str) -> str:
     text = require_string(value, label, max_length=64)
     if not UTC_TIMESTAMP_RE.fullmatch(text):
-        fail("INVALID_TIMESTAMP", f"{label} must be an RFC 3339 UTC timestamp ending in Z")
+        fail("INVALID_TIMESTAMP", f"{label} must be an RFC 3339 UTC timestamp ending in Z", field_path=label)
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        fail("INVALID_TIMESTAMP", f"{label} is not a valid calendar timestamp")
+        fail("INVALID_TIMESTAMP", f"{label} is not a valid calendar timestamp", field_path=label)
     if parsed.tzinfo != timezone.utc:
-        fail("INVALID_TIMESTAMP", f"{label} must use UTC Z notation")
+        fail("INVALID_TIMESTAMP", f"{label} must use UTC Z notation", field_path=label)
     return text
 
 
@@ -342,12 +345,12 @@ def validate_evidence_ref(value: Any, label: str) -> str:
         or WINDOWS_DRIVE_RE.match(text)
         or URI_SCHEME_RE.match(text)
     ):
-        fail("INVALID_EVIDENCE_REF", f"{label} must be a workspace-relative POSIX path")
+        fail("INVALID_EVIDENCE_REF", f"{label} must be a workspace-relative POSIX path", field_path=label)
     parts = text.split("/")
     if any(not part or part in {".", ".."} for part in parts):
-        fail("INVALID_EVIDENCE_REF", f"{label} must be normalized and must not traverse parent paths")
+        fail("INVALID_EVIDENCE_REF", f"{label} must be normalized and must not traverse parent paths", field_path=label)
     if any(ord(char) < 32 for char in text):
-        fail("INVALID_EVIDENCE_REF", f"{label} must not contain control characters")
+        fail("INVALID_EVIDENCE_REF", f"{label} must not contain control characters", field_path=label)
     return text
 
 
@@ -360,50 +363,51 @@ def validate_string_list(
     max_items: int = 64,
 ) -> list[Any]:
     if not isinstance(value, list):
-        fail("INVALID_FIELD_TYPE", f"{label} must be an array")
+        fail("INVALID_FIELD_TYPE", f"{label} must be an array", field_path=label)
     if len(value) < min_items or len(value) > max_items:
         fail(
             "INVALID_FIELD_VALUE",
             f"{label} must contain between {min_items} and {max_items} item(s)",
+            field_path=label,
         )
     results = [validator(item, f"{label}[{index}]") for index, item in enumerate(value)]
     if len(set(results)) != len(results):
-        fail("DUPLICATE_ITEM", f"{label} must not contain duplicate values")
+        fail("DUPLICATE_ITEM", f"{label} must not contain duplicate values", field_path=label)
     return results
 
 
 def validate_metadata(value: Any) -> None:
     if not isinstance(value, list):
-        fail("INVALID_FIELD_TYPE", "$.details.metadata must be an array")
+        fail("INVALID_FIELD_TYPE", "$.details.metadata must be an array", field_path="$.details.metadata")
     if len(value) > 32:
-        fail("INVALID_FIELD_VALUE", "$.details.metadata must contain at most 32 entries")
+        fail("INVALID_FIELD_VALUE", "$.details.metadata must contain at most 32 entries", field_path="$.details.metadata")
     keys: set[str] = set()
     for index, entry in enumerate(value):
         label = f"$.details.metadata[{index}]"
         if not isinstance(entry, dict):
-            fail("INVALID_FIELD_TYPE", f"{label} must be an object")
+            fail("INVALID_FIELD_TYPE", f"{label} must be an object", field_path=label)
         require_fields(entry, {"key", "value"}, label)
         reject_unknown(entry, {"key", "value"}, label)
         key = require_string(entry["key"], f"{label}.key", max_length=64)
         if not METADATA_KEY_RE.fullmatch(key):
-            fail("INVALID_FIELD_VALUE", f"{label}.key must be lower-snake-case")
+            fail("INVALID_FIELD_VALUE", f"{label}.key must be lower-snake-case", field_path=f"{label}.key")
         if key in keys:
-            fail("DUPLICATE_ITEM", "$.details.metadata must not repeat metadata keys")
+            fail("DUPLICATE_ITEM", "$.details.metadata must not repeat metadata keys", field_path=f"{label}.key")
         keys.add(key)
         metadata_value = entry["value"]
         if isinstance(metadata_value, (dict, list)):
-            fail("INVALID_FIELD_TYPE", f"{label}.value must be a scalar JSON value")
+            fail("INVALID_FIELD_TYPE", f"{label}.value must be a scalar JSON value", field_path=f"{label}.value")
         if isinstance(metadata_value, str) and len(metadata_value) > 1024:
-            fail("INVALID_FIELD_VALUE", f"{label}.value string exceeds the maximum length of 1024")
+            fail("INVALID_FIELD_VALUE", f"{label}.value string exceeds the maximum length of 1024", field_path=f"{label}.value")
         if isinstance(metadata_value, float) and not math.isfinite(metadata_value):
-            fail("INVALID_FIELD_VALUE", f"{label}.value number must be finite")
+            fail("INVALID_FIELD_VALUE", f"{label}.value number must be finite", field_path=f"{label}.value")
         if metadata_value is not None and type(metadata_value) not in {str, int, float, bool}:
-            fail("INVALID_FIELD_TYPE", f"{label}.value must be a scalar JSON value")
+            fail("INVALID_FIELD_TYPE", f"{label}.value must be a scalar JSON value", field_path=f"{label}.value")
 
 
 def validate_details(value: Any) -> None:
     if not isinstance(value, dict):
-        fail("INVALID_FIELD_TYPE", "$.details must be an object")
+        fail("INVALID_FIELD_TYPE", "$.details must be an object", field_path="$.details")
     require_fields(value, {"summary"}, "$.details")
     reject_unknown(value, {"summary", "reason_detail", "metadata"}, "$.details")
     require_string(value["summary"], "$.details.summary", max_length=2048)
@@ -415,19 +419,19 @@ def validate_details(value: Any) -> None:
 
 def validate_next_actions(value: Any) -> None:
     if not isinstance(value, list):
-        fail("INVALID_FIELD_TYPE", "$.next_actions must be an array")
+        fail("INVALID_FIELD_TYPE", "$.next_actions must be an array", field_path="$.next_actions")
     if len(value) > 32:
-        fail("INVALID_FIELD_VALUE", "$.next_actions must contain at most 32 entries")
+        fail("INVALID_FIELD_VALUE", "$.next_actions must contain at most 32 entries", field_path="$.next_actions")
     action_ids: set[str] = set()
     for index, action in enumerate(value):
         label = f"$.next_actions[{index}]"
         if not isinstance(action, dict):
-            fail("INVALID_FIELD_TYPE", f"{label} must be an object")
+            fail("INVALID_FIELD_TYPE", f"{label} must be an object", field_path=label)
         require_fields(action, {"action_id", "action_type", "subject_ids", "summary"}, label)
         reject_unknown(action, {"action_id", "action_type", "subject_ids", "summary", "evidence_refs"}, label)
         action_id = validate_logical_id(action["action_id"], f"{label}.action_id")
         if action_id in action_ids:
-            fail("DUPLICATE_ITEM", "$.next_actions must not repeat action_id")
+            fail("DUPLICATE_ITEM", "$.next_actions must not repeat action_id", field_path=f"{label}.action_id")
         action_ids.add(action_id)
         require_enum(action["action_type"], ACTION_TYPES, f"{label}.action_type", "INVALID_ACTION_TYPE")
         validate_string_list(
@@ -449,10 +453,10 @@ def validate_r2_event(document: dict[str, Any]) -> dict[str, Any]:
     require_fields(document, R2_EVENT_REQUIRED, "R2 event")
     reject_unknown(document, R2_EVENT_ALLOWED, "R2 event")
     if document["schema_version"] != 2 or type(document["schema_version"]) is not int:
-        fail("SCHEMA_VERSION_UNSUPPORTED", "R2 event schema_version must be exactly 2")
+        fail("SCHEMA_VERSION_UNSUPPORTED", "R2 event schema_version must be exactly 2", field_path="$.schema_version")
     seq_value = document["seq"]
     if type(seq_value) is not int or seq_value < 1:
-        fail("INVALID_SEQ", "$.seq must be an integer greater than or equal to 1")
+        fail("INVALID_SEQ", "$.seq must be an integer greater than or equal to 1", field_path="$.seq")
     seq = seq_value
     validate_logical_id(document["run_id"], "$.run_id")
     validate_utc_timestamp(document["ts"], "$.ts")
@@ -471,6 +475,7 @@ def validate_r2_event(document: dict[str, Any]) -> dict[str, Any]:
         fail(
             "INVALID_EXPECTED_STATE_REVISION",
             "$.expected_state_revision must be an integer greater than or equal to 0",
+            field_path="$.expected_state_revision",
         )
     validate_details(document["details"])
     if "plugin_version" in document:
@@ -478,7 +483,7 @@ def validate_r2_event(document: dict[str, Any]) -> dict[str, Any]:
     if "prev_event_hash" in document:
         prev_hash = require_string(document["prev_event_hash"], "$.prev_event_hash", max_length=64)
         if not SHA256_RE.fullmatch(prev_hash):
-            fail("INVALID_EVENT_HASH", "$.prev_event_hash must be a lowercase SHA-256 digest")
+            fail("INVALID_EVENT_HASH", "$.prev_event_hash must be a lowercase SHA-256 digest", field_path="$.prev_event_hash")
     try:
         transition_policy = validate_transition_metadata(document)
     except TransitionPolicyError as exc:

@@ -103,6 +103,14 @@ python3 scripts/validate_recon_result.py \
 可生成确定性计划；可选漏洞类别只能来自闭合集合的显式输入。规划器只复用工具链规划器的
 技术栈与攻击面探测，不解析备注、候选项、交接文本或参考文档内容。
 
+检测到 Web/API 攻击面时，`verification` 和 `severity_escalation` 计划会建议阅读
+[`attacker-container-pattern.md`](../assets/references/attacker-container-pattern.md)。
+非 Web 目标会将其列为 `deferred`；仅有 Dockerfile 或语言技术栈信息时，不会选中该文档。
+该文档说明受控封装脚本的限制和需要人工准备的服务条件，不授权原生 docker 调用。
+独立核验器启用 `--execute` 时，仍只支持 R2 候选项、`runtime.type=docker`、网络 `none` 和
+`log_pattern`，不支持 HTTP 或 `docker compose` 执行。不支持的入口应保持阻塞，不能改在
+宿主机执行 PoC，也不能把封装脚本的判定依据材料当作独立核验结论。
+
 `audit_transition_policy.STAGES` 是十个正式阶段唯一的 Python 词汇源：`intake`、`recon`、
 `candidate_generation`、`triage`、`verification`、`severity_escalation`、`variant_discovery`、
 `packaging`、`finalization` 和 `recording`。`triage` 与 `recording` 可以直接规划，并选择各自

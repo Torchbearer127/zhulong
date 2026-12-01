@@ -208,6 +208,7 @@ REQUIRED_FILES = [
     "scripts/validate_audit_protocol.py",
     "scripts/recover_audit_state.py",
     "scripts/selftest_audit_state_protocol.py",
+    "scripts/selftest_stage_recovery_diagnostics.py",
     "scripts/selftest_rh2_safe_persistence.py",
     "scripts/selftest_rh2_finalization.py",
     "scripts/selftest_issue33_workspace_cli.py",
@@ -387,6 +388,7 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/validate_audit_protocol.py",
     "scripts/recover_audit_state.py",
     "scripts/selftest_audit_state_protocol.py",
+    "scripts/selftest_stage_recovery_diagnostics.py",
     "scripts/selftest_rh2_safe_persistence.py",
     "scripts/selftest_rh2_finalization.py",
     "scripts/selftest_issue33_workspace_cli.py",
@@ -1397,6 +1399,15 @@ def exercise_context_planning_contract(skill_root: Path) -> None:
     if not {"docker", "poc", "scanner", "network", "package_manager", "llm", "agent"}.issubset(set(manifest.get("forbidden_execution", []))):
         raise SystemExit("FAILED: context planning fixture omissions weaken offline boundary")
     run([sys.executable, str(catalog_validator), "--skill-root", str(skill_root), "--catalog", str(catalog), "--json"], skill_root)
+    runtime_reference = skill_root / "assets/references/attacker-container-pattern.md"
+    for token in ("raw Docker CLI `prohibited`", "HTTP or Compose execution is unsupported",
+                  "network `none`", "log_pattern", "blocked_entrypoint_verification",
+                  "Service-level settings cannot override the host policy"):
+        require_text(runtime_reference, token, "Web runtime reference execution boundary")
+    runtime_text = runtime_reference.read_text(encoding="utf-8")
+    for block in re.findall(r"```bash\n(.*?)```", runtime_text, flags=re.DOTALL):
+        if re.search(r"(?m)^\s*(?:[A-Z_]+=\S+\s+)*(?:docker|docker-compose)\s", block):
+            raise SystemExit("FAILED: Web runtime reference contains native Docker invocation guidance")
     fixture_root = skill_root / "assets/fixtures/context-planning"
     cases = (("generic-recon", "recon", []), ("node-web-recon", "recon", []), ("python-library-candidate-generation", "candidate_generation", []), ("java-web-verification", "verification", []), ("ssrf-verification", "verification", ["ssrf"]))
     golden = manifest.get("golden_selection")
@@ -1414,6 +1425,33 @@ def exercise_context_planning_contract(skill_root: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="zhulong-context-plan-") as tempdir:
         root = Path(tempdir)
+        web = root / "python-web"
+        web.mkdir()
+        (web / "app.py").write_text("from flask import Flask\napp = Flask(__name__)\n", encoding="utf-8")
+        api = root / "http-api"
+        (api / "api").mkdir(parents=True)
+        docker_only = root / "docker-only"
+        docker_only.mkdir()
+        (docker_only / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        runtime_cases = ((web, True), (api, True), (fixture_root / "java-web-verification", True),
+                         (fixture_root / "python-library-candidate-generation", False),
+                         (fixture_root / "generic-recon", False), (docker_only, False))
+        for index, (target, selected) in enumerate(runtime_cases):
+            for phase in ("verification", "severity_escalation"):
+                output = root / f"web-runtime-{index}-{phase}.json"
+                run([sys.executable, str(planner), "--target-dir", str(target), "--phase", phase, "--output", str(output)], skill_root)
+                run([sys.executable, str(plan_validator), "--skill-root", str(skill_root), "--catalog", str(catalog), "--plan", str(output)], skill_root)
+                plan = json.loads(output.read_text(encoding="utf-8"))
+                if target == web and not {"python-web", "http-api"}.issubset(plan["input_facts"]["attack_surface_hints"]):
+                    raise SystemExit("FAILED: Web runtime fixture lost Python Web/API detection")
+                expected_group = "optional" if selected else "deferred"
+                expected = [entry for entry in plan[expected_group] if entry["id"] == "attacker-container-pattern"]
+                if len(expected) != 1 or expected[0]["path"] != "assets/references/attacker-container-pattern.md":
+                    raise SystemExit(f"FAILED: Web runtime context relevance drifted: {target.name}/{phase}/{expected_group}")
+                if selected and not expected[0]["matched_selectors"]:
+                    raise SystemExit("FAILED: Web runtime context lacks matching attack-surface facts")
+                if plan["authority"] != "recommended_context_only":
+                    raise SystemExit("FAILED: Web runtime context gained authority")
         plans: dict[str, bytes] = {}
         for name, phase, bugs in cases:
             output = root / f"{name}.json"
@@ -1495,7 +1533,7 @@ def exercise_context_planning_contract(skill_root: Path) -> None:
         proc = subprocess.run([sys.executable, str(catalog_validator), "--skill-root", str(skill_root), "--catalog", str(path), "--json"], cwd=skill_root, capture_output=True, text=True)
         if proc.returncode == 0 or "CONTEXT_REFERENCE_SCOPE_FORBIDDEN" not in json.loads(proc.stdout).get("issue_codes", []):
             raise SystemExit("FAILED: forbidden scope was not checked before reference lstat")
-        for basename in ("attacker-container-pattern.md", "omc-runtime-stability.md", "output-language-and-path-contract.md"):
+        for basename in ("omc-runtime-stability.md", "output-language-and-path-contract.md"):
             bad = json.loads(json.dumps(canonical))
             ordinary_module = next(item for item in bad["modules"] if item["id"] == "security-tooling")
             ordinary_module["path"] = f"assets/references/{basename}"
@@ -1620,7 +1658,7 @@ def exercise_root_skill_kernel_contract(skill_root: Path) -> None:
     mutate("move-target-kernel", lambda value: value["rules"][14]["target"].__setitem__("path", "skills/zhulong/SKILL.md"))
     mutate("move-without-reference", lambda value: value["rules"][14].__setitem__("carriers", value["rules"][14]["carriers"][1:]))
     mutate("hard-move-reference-only", lambda value: (value["rules"][0].__setitem__("disposition", "move_to_reference"), value["rules"][0].__setitem__("target", {"path": "assets/references/audit-phase-verification.md", "section": "Working path"}), value["rules"][0].__setitem__("carriers", [{"type": "reference", "path": "assets/references/audit-phase-verification.md", "symbol": "Working path"}])))
-    mutate("uncataloged-reference", lambda value: value["rules"][14]["target"].__setitem__("path", "assets/references/attacker-container-pattern.md"))
+    mutate("uncataloged-reference", lambda value: value["rules"][14]["target"].__setitem__("path", "assets/references/omc-runtime-stability.md"))
     mutate("unknown-rule-class", lambda value: value["rules"][0].__setitem__("rule_class", "advice"))
     mutate("unknown-disposition", lambda value: value["rules"][0].__setitem__("disposition", "drop"))
     mutate("unknown-rule-field", lambda value: value["rules"][0].__setitem__("authority", True))
@@ -15753,6 +15791,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
     exercise_audit_state_writer(skill_root)
     exercise_audit_state_recovery(skill_root)
     exercise_audit_transition_policy(skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_stage_recovery_diagnostics.py")], skill_root)
     exercise_recording_evidence_gate(skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_original_input_and_provisioning.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_bundle_generation_shared_validation.py")], skill_root)
@@ -16424,6 +16463,7 @@ def main() -> None:
     exercise_audit_state_writer(plugin_root)
     exercise_audit_state_recovery(plugin_root)
     exercise_audit_transition_policy(plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_stage_recovery_diagnostics.py")], plugin_root)
     exercise_recording_evidence_gate(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_original_input_and_provisioning.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_bundle_generation_shared_validation.py")], plugin_root)
@@ -16789,7 +16829,7 @@ def main() -> None:
         )
     require_text(
         plugin_root / "assets/references/attacker-container-pattern.md",
-        "Verification Runner Contract",
+        "Authorized Entry Point And Current Scope",
         "attacker container verification runner contract section",
     )
     require_text(
@@ -16799,8 +16839,8 @@ def main() -> None:
     )
     require_text(
         plugin_root / "assets/references/attacker-container-pattern.md",
-        "resource limits are managed by the Compose files",
-        "attacker container compose resource limit note",
+        "Service-level settings cannot override the host policy",
+        "attacker container host-owned compose resource policy",
     )
     require_text(
         plugin_root / "scripts/run_verification_case.sh",

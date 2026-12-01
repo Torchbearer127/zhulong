@@ -981,7 +981,7 @@ atomic_write_json(
             "authority_event_committed": False,
             "workflow_transition_attempted": False,
             "required_state": "verification/running or severity_escalation/running, or an explicit blocked retry for either stage",
-            "resume_step": "Use the canonical stage transition entrypoint to enter verification/running or severity_escalation/running before retrying this wrapper.",
+            "resume_step": "Use bin/write-audit-event.py (source: scripts/write_audit_event.py) with an explicit transition intent and revision to follow allowed stages into verification/running or severity_escalation/running before retrying this wrapper. Do not edit stage-status.json or skip prerequisite gates.",
             "timeout_seconds": int(timeout_seconds),
             "command": [],
             "docker_boundary_only": True,

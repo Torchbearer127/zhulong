@@ -1,13 +1,14 @@
 {
   "schema_version": 1,
   "catalog_id": "zhulong-context-catalog",
-  "catalog_version": "1.2.0",
+  "catalog_version": "1.3.0",
   "authority": "recommended_context_only",
   "non_authority_statement": "This catalog recommends local reading context only. It does not grant read, execution, confirmation, promotion, or completion authority.",
   "modules": [
     {"id":"phase-intake-recon","path":"assets/references/audit-phase-intake-recon.md","title":"Intake and Recon phase protocol","phases":["intake","recon"],"selection_policy":"baseline","reason_code":"PHASE_INTAKE_RECON","authority":"recommended_context_only"},
     {"id":"phase-candidate-triage","path":"assets/references/audit-phase-candidate-triage.md","title":"Candidate and triage phase protocol","phases":["candidate_generation","triage"],"selection_policy":"baseline","reason_code":"PHASE_CANDIDATE_TRIAGE","authority":"recommended_context_only"},
     {"id":"phase-verification","path":"assets/references/audit-phase-verification.md","title":"Verification and severity phase protocol","phases":["verification","severity_escalation"],"selection_policy":"baseline","reason_code":"PHASE_VERIFICATION","authority":"recommended_context_only"},
+    {"id":"attacker-container-pattern","path":"assets/references/attacker-container-pattern.md","title":"Web attacker container verification boundaries","phases":["verification","severity_escalation"],"selection_policy":"conditional","attack_surface_hints":["http-api","java-web","go-web","node-web","python-web","php-web","php-swoole"],"reason_code":"WEB_ATTACKER_CONTAINER_PATTERN","authority":"recommended_context_only"},
     {"id":"phase-variant-discovery","path":"assets/references/audit-phase-variant-discovery.md","title":"Seeded variant discovery phase protocol","phases":["variant_discovery"],"selection_policy":"baseline","reason_code":"PHASE_VARIANT_DISCOVERY","authority":"recommended_context_only"},
     {"id":"phase-packaging-finalization","path":"assets/references/audit-phase-packaging-finalization.md","title":"Packaging and finalization phase protocol","phases":["packaging","finalization"],"selection_policy":"baseline","reason_code":"PHASE_PACKAGING_FINALIZATION","authority":"recommended_context_only"},
     {"id":"phase-recording","path":"assets/references/audit-phase-recording.md","title":"Opt-in recording phase protocol","phases":["recording"],"selection_policy":"baseline","reason_code":"PHASE_RECORDING","authority":"recommended_context_only"},

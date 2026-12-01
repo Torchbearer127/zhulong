@@ -942,7 +942,14 @@ def _commit_r2(
             event,
         )
     except ProtocolValidationError as exc:
-        raise AuditStateError("EVENT_VALIDATION_FAILED", "fully constructed R2 event is invalid") from exc
+        # Only schema-owned paths/codes cross this boundary, never input values
+        # or property names embedded in the validator's explanatory message.
+        raise AuditStateError(
+            "EVENT_VALIDATION_FAILED",
+            f"fully constructed R2 event is invalid at {exc.field_path} ({exc.code})",
+            field_path=exc.field_path,
+            validator_code=exc.code,
+        ) from exc
     except TransitionPolicyError as exc:
         raise AuditStateError(exc.code, exc.message) from exc
     sensitive_text = first_sensitive_r2_event_text(event)

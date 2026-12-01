@@ -13,6 +13,11 @@ production validators and gates linked below remain authoritative.
 
 ## Working path
 
+Record stage changes through `<audit-workspace>/bin/write-audit-event.py`
+(source: `scripts/write_audit_event.py`), with explicit transition intent and
+revision. Follow `docs/runner-contracts/audit-state-protocol-r2.md` for legal
+successors and recovery; stage records do not replace the gates below.
+
 1. Prepare the repository through `scripts/zhulong_audit.sh`; normal use should
    not ask the user to execute a long helper-command chain.
 2. Validate the target contract as described by

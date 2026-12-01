@@ -136,6 +136,18 @@ def _fail(code: str, message: str) -> None:
     raise TransitionPolicyError(code, message)
 
 
+def _edge_diagnostic(current: TransitionState, kind: str) -> str:
+    edges = (RETURN_STAGE_EDGES if kind == "return" else FORWARD_STAGE_EDGES).get(current.stage, frozenset())
+    if kind == "skip":
+        edges = edges & OPTIONAL_STAGES
+        if current.status not in {"running", "completed"}:
+            edges = frozenset()
+    if current.stage == "finalization" and current.status != "completed":
+        edges = edges - {"recording"}
+    permitted = ", ".join(stage for stage in STAGES if stage in edges) or "none"
+    return f"; permitted next stages: {permitted} (transition_kind={kind}); artifact gates still apply"
+
+
 def _nonempty_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -288,7 +300,7 @@ def validate_transition(current: TransitionState, event: dict[str, Any]) -> Tran
         if current.status not in {"running", "completed"} or target_status != "running":
             _fail("ADVANCE_TRANSITION_INVALID", "advance requires a running/completed source and a running target")
         if target_stage == current.stage or target_stage not in FORWARD_STAGE_EDGES.get(current.stage, frozenset()):
-            _fail("ADVANCE_STAGE_EDGE_INVALID", "advance is not an allowed forward stage relationship")
+            _fail("ADVANCE_STAGE_EDGE_INVALID", "advance is not an allowed forward stage relationship" + _edge_diagnostic(current, kind))
         if current.stage == "finalization" and target_stage == "recording" and current.status != "completed":
             _fail(
                 "RECORDING_REQUIRES_FINALIZATION",
@@ -301,7 +313,7 @@ def validate_transition(current: TransitionState, event: dict[str, Any]) -> Tran
             if current.status not in {"running", "paused", "blocked"}:
                 _fail("SKIP_TRANSITION_INVALID", "same-stage skip requires running, paused, or blocked work")
         elif current.status not in {"running", "completed"} or target_stage not in FORWARD_STAGE_EDGES.get(current.stage, frozenset()):
-            _fail("SKIP_STAGE_EDGE_INVALID", "skip is not an allowed optional forward stage relationship")
+            _fail("SKIP_STAGE_EDGE_INVALID", "skip is not an allowed optional forward stage relationship" + _edge_diagnostic(current, kind))
         if current.stage == "finalization" and target_stage == "recording" and current.status != "completed":
             _fail(
                 "RECORDING_REQUIRES_FINALIZATION",
@@ -311,7 +323,7 @@ def validate_transition(current: TransitionState, event: dict[str, Any]) -> Tran
         if current.status != "running" or target_status != "running":
             _fail("RETURN_TRANSITION_INVALID", "return requires a running source and a running target")
         if target_stage not in RETURN_STAGE_EDGES.get(current.stage, frozenset()):
-            _fail("RETURN_STAGE_EDGE_INVALID", "return is not an allowed evidence-correction relationship")
+            _fail("RETURN_STAGE_EDGE_INVALID", "return is not an allowed evidence-correction relationship" + _edge_diagnostic(current, kind))
     else:  # pragma: no cover - metadata validation above keeps this defensive branch unreachable.
         _fail("INVALID_TRANSITION_KIND", "transition_kind is not recognized by the authoritative policy")
 

@@ -331,6 +331,15 @@
       ],
       "optional": [
         {
+          "id": "attacker-container-pattern",
+          "matched_selectors": [
+            "attack_surface:http-api",
+            "attack_surface:java-web"
+          ],
+          "path": "assets/references/attacker-container-pattern.md",
+          "reason_code": "WEB_ATTACKER_CONTAINER_PATTERN"
+        },
+        {
           "id": "java-web",
           "matched_selectors": [
             "attack_surface:java-web"
@@ -444,6 +453,12 @@
         }
       ],
       "deferred": [
+        {
+          "id": "attacker-container-pattern",
+          "matched_selectors": [],
+          "path": "assets/references/attacker-container-pattern.md",
+          "reason_code": "PHASE_RELEVANT_NO_SELECTOR_MATCH"
+        },
         {
           "id": "go-web",
           "matched_selectors": [],
