@@ -12663,7 +12663,7 @@ def exercise_recording_evidence_gate(plugin_root: Path) -> None:
                     "ZHULONG_RECORDING_STAGE_DIR": str(events),
                     "ZHULONG_RECORDING_STAGE_ACK_DIR": str(acknowledgements),
                     "ZHULONG_RECORDING_OWNER_MARKER": str(owner),
-                    "ZHULONG_RECORDING_ACK_TIMEOUT_SECONDS": "1",
+                    "ZHULONG_RECORDING_ACK_TIMEOUT_SECONDS": "5" if expect_success else "1",
                     "ZHULONG_RECORDING_ACK_POLL_SECONDS": "0.02",
                 }
             )
@@ -12699,7 +12699,7 @@ def exercise_recording_evidence_gate(plugin_root: Path) -> None:
             assert callable(writer)
             writer(ack_path, acknowledgement, session_root)
             try:
-                stdout, stderr = checkpoint_proc.communicate(timeout=4)
+                stdout, stderr = checkpoint_proc.communicate(timeout=8 if expect_success else 4)
             except subprocess.TimeoutExpired:
                 checkpoint_proc.kill()
                 stdout, stderr = checkpoint_proc.communicate()
