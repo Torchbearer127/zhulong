@@ -22,6 +22,57 @@ import validate_report_bundle as validator
 
 
 class GenerationTests(unittest.TestCase):
+    def test_renderer_consumers_work_with_source_and_portable_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            self.make_bundle(bundle)
+            for portable in (False, True):
+                with self.subTest(portable=portable):
+                    scripts = root / ("portable" if portable else "source")
+                    shutil.copytree(Path(validator.__file__).parent, scripts,
+                                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    filename = "validate_report_bundle.py"
+                    if portable:
+                        for name in ("render_confirmed_vuln_docx", "validate_report_bundle"):
+                            (scripts / (name + ".py")).rename(scripts / (name.replace("_", "-") + ".py"))
+                        filename = "validate-report-bundle.py"
+                    program = """
+import importlib.util, site, sys
+from pathlib import Path
+scripts, filename, bundle = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+sys.path.append(site.getusersitepackages())
+sys.path.insert(0, str(scripts))
+spec = importlib.util.spec_from_file_location('portable_validator', scripts / filename)
+v = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = v
+spec.loader.exec_module(v)
+v.validate_root_script_static_artifact_paths(bundle / 'run-demo.sh', bundle, 'printf harmless')
+v.validate_standalone_replay_inputs(bundle)
+assert v.qualify_literal_replay_command(bundle, 'docker compose run --rm app true', generated=True) == 1
+v.validate_replay_compose_inputs(bundle, ['up', '--build', '-d', 'app'], require_standalone=True)
+def rejected(call, code):
+    try:
+        call()
+    except SystemExit as exc:
+        assert code in str(exc), str(exc)
+    else:
+        raise AssertionError('unsafe input accepted')
+rejected(lambda: v.validate_root_script_static_artifact_paths(bundle / 'run-demo.sh', bundle,
+    ': "${SOURCE_DIR:?set}"'), 'REPLAY_PROVISIONING_UNSUPPORTED')
+rejected(lambda: v.qualify_literal_replay_command(bundle,
+    'docker compose run --no-build app true', generated=True), 'REPLAY_PROVISIONING_UNPINNED')
+rejected(lambda: v.validate_replay_compose_inputs(bundle,
+    ['up', '--build', '--detach=true', 'app'], require_standalone=True), 'REPLAY_PROVISIONING_UNSUPPORTED')
+print('RENDERER LAYOUT CONSUMERS PASSED')
+"""
+                    result = subprocess.run([sys.executable, "-I", "-c", program,
+                                             str(scripts), filename, str(bundle)],
+                                            cwd=root, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("RENDERER LAYOUT CONSUMERS PASSED", result.stdout)
+
     def make_bundle(self, root, commands=None):
         artifact = {"output_name": "run-demo.sh", "generator": "reviewer-recording-shell"}
         finding = fixtures.issue23_finding(commands or ["docker compose up --build -d app"], include_history=True)

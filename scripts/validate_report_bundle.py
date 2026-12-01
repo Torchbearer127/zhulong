@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
@@ -24,6 +26,20 @@ except ModuleNotFoundError as exc:
     raise SystemExit(
         "python-docx is required. Install it with `python3 -m pip install python-docx` and rerun."
     ) from exc
+
+
+@lru_cache(maxsize=1)
+def load_renderer_module():
+    # Workspace CLIs use hyphenated names; source and skill layouts use underscores.
+    renderer_path = Path(__file__).with_name("render_confirmed_vuln_docx.py")
+    if not renderer_path.is_file():
+        renderer_path = renderer_path.with_name("render-confirmed-vuln-docx.py")
+    spec = importlib.util.spec_from_file_location("zhulong_bundle_renderer", renderer_path)
+    if spec is None or spec.loader is None or not renderer_path.is_file():
+        raise ImportError("bundle renderer is unavailable")
+    renderer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(renderer)
+    return renderer
 
 
 REQUIRED_DOCX_MEMBERS = {"[Content_Types].xml", "word/document.xml", "_rels/.rels"}
@@ -2033,17 +2049,10 @@ def verified_source_quote_paragraphs(
         return set()
 
     from evidence_io import SafeEvidenceError, safe_read_bytes
-    import importlib.util
-
-    # Generated workspaces keep the same renderer under a hyphenated CLI name.
-    renderer_path = Path(__file__).with_name("render_confirmed_vuln_docx.py")
-    if not renderer_path.is_file():
-        renderer_path = renderer_path.with_name("render-confirmed-vuln-docx.py")
-    spec = importlib.util.spec_from_file_location("zhulong_quote_renderer", renderer_path)
-    if spec is None or spec.loader is None or not renderer_path.is_file():
+    try:
+        renderer = load_renderer_module()
+    except ImportError:
         return invalid()
-    renderer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(renderer)
     localized_string = renderer.localized_string
 
     binding = finding.get("source_binding")
@@ -5294,7 +5303,7 @@ def static_artifact_paths_from_shell_line(line: str) -> list[tuple[str, str]]:
 
 
 def validate_root_script_static_artifact_paths(script_path: Path, bundle_dir: Path, text: str) -> None:
-    from render_confirmed_vuln_docx import requires_external_replay_source
+    requires_external_replay_source = load_renderer_module().requires_external_replay_source
     for line in logical_shell_lines("\n".join(shell_code_lines(text))):
         try:
             words = shlex.split(line, comments=True)
@@ -5360,7 +5369,7 @@ def qualify_literal_replay_command(bundle_dir: Path, command: str, *, generated:
         tokens = tokens[:index + 1] + ["--wait"] + tokens[index + 1:]
     if generated and verb == "run":
         # Match the renderer's explicit rebuild, not a similarly named service argument.
-        from render_confirmed_vuln_docx import compose_run_flags
+        compose_run_flags = load_renderer_module().compose_run_flags
         _, _, run_flags = compose_run_flags(tokens[index + 1:])
         if "--no-build" in run_flags or any(flag.startswith("--build=") for flag in run_flags):
             fail("REPLAY_PROVISIONING_UNPINNED: build-backed startup must explicitly use --build instead of disabling build", code="REPLAY_PROVISIONING_UNPINNED")
@@ -5397,7 +5406,8 @@ def validate_standalone_replay_inputs(bundle_dir: Path) -> None:
         matches = [item for item in artifacts if isinstance(item, dict) and item.get("output_name") == script.name] if isinstance(artifacts, list) else []
         artifact = matches[0] if len(matches) == 1 else None
         if artifact and (artifact.get("generator") in {"reviewer-recording-shell", "recording-shell"} or not artifact.get("path")):
-            from render_confirmed_vuln_docx import build_generated_recording_shell, ensure_list
+            renderer = load_renderer_module()
+            build_generated_recording_shell, ensure_list = renderer.build_generated_recording_shell, renderer.ensure_list
             code_items = finding.get("code_context", [])
             first_code = code_items[0] if isinstance(code_items, list) and code_items and isinstance(code_items[0], dict) else {}
             # All other dynamic display fields are shell-quoted by the renderer;
@@ -5596,13 +5606,13 @@ def validate_replay_compose_inputs(bundle_dir: Path, tokens: list[str], *, requi
                                       services=services, require_standalone=require_standalone)
     args = tokens[index + 1:]
     if require_standalone and tokens[index] == "up":
-        from render_confirmed_vuln_docx import unsupported_compose_startup_flag_variant
+        unsupported_compose_startup_flag_variant = load_renderer_module().unsupported_compose_startup_flag_variant
         if unsupported_compose_startup_flag_variant(args):
             fail("REPLAY_PROVISIONING_UNSUPPORTED: use exact -d, --detach or --wait startup flags, not boolean/clustered variants", code="REPLAY_PROVISIONING_UNSUPPORTED")
     if require_standalone and tokens[index] in {"up", "run"}:
         if any("build" in service and service.get("pull_policy") != "build" for service in services.values()):
             if tokens[index] == "run":
-                from render_confirmed_vuln_docx import compose_run_flags
+                compose_run_flags = load_renderer_module().compose_run_flags
                 _, _, run_flags = compose_run_flags(args)
                 has_build = "--build" in run_flags and "--no-build" not in run_flags
             else:

@@ -12,6 +12,7 @@ import shutil
 import shlex
 import stat
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -19,6 +20,7 @@ import zipfile
 from pathlib import Path, PurePath
 from unittest import mock
 from xml.etree import ElementTree as ET
+from functools import wraps
 
 from audit_transition_policy import STAGES
 
@@ -685,20 +687,77 @@ PACKAGE_RESIDUE_NAMES = {"AGENTS.md", ".DS_Store"}
 PACKAGE_RESIDUE_DIR_NAMES = {"__pycache__", ".omc"}
 
 
+def _selftest_progress(message: str) -> None:
+    if os.environ.get("ZHULONG_SELFTEST_PROGRESS") == "1":
+        print(f"[selftest {os.getpid()}] {message}", file=sys.stderr, flush=True)
+
+
+def _trace_selftest_stage(check):
+    @wraps(check)
+    def traced(*args, **kwargs):
+        started, status = time.monotonic(), "ok"
+        _selftest_progress(f"stage START {check.__name__}")
+        try:
+            return check(*args, **kwargs)
+        except BaseException:
+            status = "error"
+            raise
+        finally:
+            _selftest_progress(f"stage END {check.__name__} status={status} seconds={time.monotonic() - started:.3f}")
+    return traced
+
+
+def _run_selftest_command(command, cwd, env=None):
+    if os.environ.get("ZHULONG_SELFTEST_PROGRESS") != "1":
+        return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+    started, code = time.monotonic(), None
+    label = shlex.join(str(value) for value in command[:2])
+    _selftest_progress(f"command START {label} cwd={cwd}")
+    try:
+        # Only nested selftests stream output; ordinary CLI captures stay private.
+        if len(command) > 1 and Path(command[1]).name.startswith("selftest_") and str(command[1]).endswith(".py"):
+            with subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                stdout, stderr, errors = [], [], []
+                def relay(pipe, target, saved):
+                    try:
+                        for line in pipe:
+                            saved.append(line)
+                            target.write(line)
+                            target.flush()
+                    except Exception as exc:
+                        errors.append(exc)
+                workers = [threading.Thread(target=relay, args=(pipe, target, saved)) for pipe, target, saved in
+                           ((child.stdout, sys.stdout, stdout), (child.stderr, sys.stderr, stderr))]
+                for worker in workers:
+                    worker.start()
+                code = child.wait()
+                for worker in workers:
+                    worker.join()
+                if errors:
+                    raise errors[0]
+                return subprocess.CompletedProcess(command, code, "".join(stdout), "".join(stderr))
+        proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+        code = proc.returncode
+        return proc
+    finally:
+        _selftest_progress(f"command END {label} exit={code} seconds={time.monotonic() - started:.3f}")
+
+
 def run(command: list[str], cwd: Path) -> None:
     env = {
         **os.environ,
         "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPYCACHEPREFIX": str(Path(tempfile.gettempdir()) / "zhulong-selftest-pycache"),
+        "PYTHONPYCACHEPREFIX": os.environ.get("PYTHONPYCACHEPREFIX") or str(Path(tempfile.gettempdir()) / "zhulong-selftest-pycache"),
     }
-    proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+    proc = _run_selftest_command(command, cwd, env)
     if proc.returncode != 0:
         output = ((proc.stdout or "") + (proc.stderr or "")).strip()
         raise SystemExit(f"FAILED: {' '.join(command)}\n{output}")
 
 
 def run_capture(command: list[str], cwd: Path) -> str:
-    proc = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+    proc = _run_selftest_command(command, cwd)
     output = ((proc.stdout or "") + (proc.stderr or "")).strip()
     if proc.returncode != 0:
         raise SystemExit(f"FAILED: {' '.join(command)}\n{output}")
@@ -723,7 +782,7 @@ def run_capture_with_env(
     expected_returncode: int = 0,
 ) -> str:
     merged_env = {**os.environ, **env}
-    proc = subprocess.run(command, cwd=cwd, env=merged_env, capture_output=True, text=True)
+    proc = _run_selftest_command(command, cwd, merged_env)
     output = ((proc.stdout or "") + (proc.stderr or "")).strip()
     if proc.returncode != expected_returncode:
         raise SystemExit(
@@ -785,7 +844,7 @@ def write_live_replay_logs(*bundles: Path, marker: str = "DIRECT_IMPACT_CONFIRME
 
 def run_with_env(command: list[str], cwd: Path, env: dict[str, str]) -> None:
     merged_env = {**os.environ, **env}
-    proc = subprocess.run(command, cwd=cwd, env=merged_env, capture_output=True, text=True)
+    proc = _run_selftest_command(command, cwd, merged_env)
     if proc.returncode != 0:
         output = ((proc.stdout or "") + (proc.stderr or "")).strip()
         raise SystemExit(f"FAILED: {' '.join(command)}\n{output}")
@@ -794,7 +853,7 @@ def run_with_env(command: list[str], cwd: Path, env: dict[str, str]) -> None:
 def run_expect_fail(command: list[str], cwd: Path, expected: str,
                    extra_env: dict[str, str] | None = None) -> None:
     env = {**os.environ, **extra_env} if extra_env else None
-    proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+    proc = _run_selftest_command(command, cwd, env)
     output = ((proc.stdout or "") + (proc.stderr or "")).strip()
     if proc.returncode == 0:
         raise SystemExit(f"FAILED: command unexpectedly succeeded: {' '.join(command)}")
@@ -6006,7 +6065,7 @@ def exercise_independent_verifier(plugin_root: Path) -> None:
         canonical_verdict = verdict_path()
         if canonical_verdict.exists() or default_diagnostic.name == "verifier-verdict.json":
             raise SystemExit("FAILED: default no-execute output occupied the canonical verifier verdict path")
-        if default_diagnostic.relative_to(workspace).as_posix() != (
+        if default_diagnostic.relative_to(workspace.resolve()).as_posix() != (
             "verifier/CAND-0001/diagnostics/no-execute-default/verifier-diagnostic.json"
         ):
             raise SystemExit("FAILED: default no-execute diagnostic used the canonical fresh execution path")
@@ -16320,6 +16379,7 @@ def exercise_candidate_identity_dedup(plugin_root: Path) -> None:
 
 def main() -> None:
     plugin_root = Path(__file__).resolve().parent.parent
+    _selftest_progress(f"layout root={plugin_root}")
 
     if (plugin_root / "SKILL.md").exists() and not (plugin_root / ".codex-plugin/plugin.json").exists():
         selftest_installed_skill(plugin_root)
@@ -23381,4 +23441,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if os.environ.get("ZHULONG_SELFTEST_PROGRESS") == "1":
+        for name, check in list(globals().items()):
+            if name.startswith("exercise_") and callable(check):
+                globals()[name] = _trace_selftest_stage(check)
     main()

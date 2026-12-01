@@ -35,6 +35,12 @@
 python3 scripts/selftest_plugin.py
 ```
 
+For selectable suites and persisted failure summaries, use
+`python3 scripts/run_regression.py --list` and follow
+[Regression Checks](docs/REGRESSION_CHECKS.md)
+([中文](docs/REGRESSION_CHECKS.zh-CN.md)). The original aggregate entry point,
+assertions, and failure behavior are preserved.
+
 6. If the change affects installed skill content, sync and test the installed
    copy:
 

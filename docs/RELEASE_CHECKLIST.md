@@ -3,6 +3,10 @@
 Use this checklist before publishing a tagged open-source release of Zhulong
 (烛龙).
 
+- [ ] Preserve Ubuntu/macOS regression logs, selected suite IDs, durations and
+  exit codes for the release candidate. A workflow definition alone is not a
+  passing CI result; see [Regression Checks](REGRESSION_CHECKS.md).
+
 ## 1. Positioning
 
 - [ ] Public wording describes Zhulong as a Docker-first, security-focused code
