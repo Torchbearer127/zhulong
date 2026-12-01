@@ -46,7 +46,7 @@ python3 scripts/run_regression.py --keep-going --output-dir /tmp/zhulong-full
 ## CI 基线
 
 GitHub Actions 的 `Regression Baseline` 工作流目前只支持手动触发，可选定向（`focused`）
-或全量（`full`），在 Ubuntu 24.04、macOS 14 上执行。定向模式运行三个较短的独立检查组；全量模式再加
+或全量（`full`），在 Ubuntu 24.04、macOS 15 上执行。定向模式运行三个较短的独立检查组；全量模式再加
 原有聚合自测。两种模式使用相同命令和结果格式，不重复实现测试逻辑。
 
 工作流安装固定版本的测试依赖，保存日志 14 天，包括失败检查的日志。若环境准备阶段

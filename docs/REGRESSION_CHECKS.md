@@ -58,7 +58,7 @@ offline test convention, not an OS network sandbox or real Docker acceptance.
 ## CI Baseline
 
 The `Regression Baseline` GitHub Actions workflow initially supports manual
-dispatch with `focused` or `full`, on Ubuntu 24.04 and macOS 14. Focused runs the
+dispatch with `focused` or `full`, on Ubuntu 24.04 and macOS 15. Focused runs the
 three short standalone suites; full also runs the existing aggregate. Both use
 the same commands and result format, not duplicate test implementations.
 
