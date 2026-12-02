@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import stat
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +60,8 @@ STRUCTURED_BLOCKED_STATUSES = {
 }
 STRUCTURED_RESOLVED_STATUSES = {"confirmed_in_docker", "rejected_not_reproducible", "false_positive"}
 MAX_STRUCTURED_BYTES = 2 * 1024 * 1024
+PRECONDITION_RECOVERY_STAGES = {"verification", "severity_escalation"}
+PRECONDITION_RECOVERY_KINDS = {"advance", "return", "resume", "reopen"}
 
 
 def read_text(path: Path) -> str:
@@ -238,6 +242,135 @@ def _named_regular_files(workspace: Path, filename: str) -> list[Path]:
     return sorted(matches, key=lambda item: item.relative_to(workspace).as_posix())
 
 
+def _is_state_precondition_refusal(document: dict[str, Any], status: str) -> bool:
+    """Recognize only the runner's non-execution state-precondition record.
+
+    ``authority_event_committed=false`` is normally a material blocker.  The
+    runner uses the same field for a refusal emitted before any Docker or PoC
+    command, so suppression must require the complete producer-owned shape.
+    A partial or forged-looking record remains blocking through the ordinary
+    authority-failure path below.
+    """
+    return (
+        status == "blocked_state_precondition"
+        and document.get("code") == "VERIFICATION_STATE_PRECONDITION_FAILED"
+        and document.get("execution_phase") == "pre_execution"
+        and document.get("docker_invoked") is False
+        and document.get("poc_command_invoked") is False
+        and document.get("oracle_matched") is False
+        and document.get("authority_event_committed") is False
+        and document.get("workflow_transition_attempted") is False
+        and document.get("command") == []
+        and document.get("docker_boundary_only") is True
+        and document.get("host_poc_execution_allowed") is False
+        and bool(str(document.get("state_issue_code") or "").strip())
+        and bool(str(document.get("resume_step") or "").strip())
+    )
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _event_case_ids(event: dict[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    details = event.get("details") if isinstance(event.get("details"), dict) else {}
+    direct = str(details.get("case_id") or "").strip()
+    if direct:
+        ids.add(direct)
+    metadata = details.get("metadata") if isinstance(details.get("metadata"), list) else []
+    for item in metadata:
+        if not isinstance(item, dict) or str(item.get("key") or "").strip() != "case_id":
+            continue
+        value = str(item.get("value") or "").strip()
+        if value:
+            ids.add(value)
+    subjects = event.get("subjects") if isinstance(event.get("subjects"), list) else []
+    for subject in subjects:
+        if not isinstance(subject, str):
+            continue
+        for prefix in ("verification:", "case:"):
+            if subject.startswith(prefix) and subject.removeprefix(prefix).strip():
+                ids.add(subject.removeprefix(prefix).strip())
+    return ids
+
+
+def _event_evidence_refs(event: dict[str, Any]) -> set[str]:
+    refs: set[str] = set()
+    raw_refs = event.get("evidence_refs") if isinstance(event.get("evidence_refs"), list) else []
+    refs.update(str(value).strip() for value in raw_refs if isinstance(value, str) and value.strip())
+    next_actions = event.get("next_actions") if isinstance(event.get("next_actions"), list) else []
+    for action in next_actions:
+        if not isinstance(action, dict):
+            continue
+        action_refs = action.get("evidence_refs") if isinstance(action.get("evidence_refs"), list) else []
+        refs.update(str(value).strip() for value in action_refs if isinstance(value, str) and value.strip())
+    return refs
+
+
+def _precondition_recovery_proven(
+    events: list[dict[str, Any]],
+    *,
+    case_id: str,
+    result_relative: str,
+    finished_at: object,
+) -> bool:
+    """Require a later, bound, authoritative transition into verification."""
+    result_time = _parse_timestamp(finished_at)
+    if result_time is None:
+        return False
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        if str(event.get("stage") or "") not in PRECONDITION_RECOVERY_STAGES:
+            continue
+        if str(event.get("to_status") or event.get("status") or "") != "running":
+            continue
+        if str(event.get("transition_kind") or "") not in PRECONDITION_RECOVERY_KINDS:
+            continue
+        event_time = _parse_timestamp(event.get("ts"))
+        # The producer records seconds only.  Equality cannot prove that the
+        # recovery was appended after this historical result, so fail closed.
+        if event_time is None or event_time <= result_time:
+            continue
+        bound_by_case = case_id in _event_case_ids(event)
+        bound_by_evidence = result_relative in _event_evidence_refs(event)
+        if bound_by_case or bound_by_evidence:
+            return True
+    return False
+
+
+def _structured_blocked_item_id(identity: str) -> str:
+    return f"blocked:structured:{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
+
+
+def _is_generated_precondition_disposition(item: dict[str, Any], identity: str) -> bool:
+    """Match only the exact ledger shape emitted for one precondition fact."""
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    rationale = str(item.get("materiality_rationale") or "")
+    return (
+        str(item.get("id") or "") == _structured_blocked_item_id(identity)
+        and str(item.get("title") or "") == "blocked_state_precondition"
+        and item.get("state") == "blocked"
+        and item.get("source_type") == "runtime"
+        and item.get("docker_applicable") is True
+        and item.get("docker_status") == "blocked"
+        and item.get("reason_code") == "blocked_by_docker"
+        and not str(item.get("confirmed_bundle_path") or "")
+        and rationale == (
+            "Structured blocked verification fact; identity digest="
+            f"{digest}. Resolve the recorded Docker/runtime blocker before retrying."
+        )
+    )
+
+
 def _structured_facts(workspace: Path) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], int]:
     states: dict[str, dict[str, Any]] = {}
     findings: list[dict[str, Any]] = []
@@ -253,6 +386,12 @@ def _structured_facts(workspace: Path) -> tuple[dict[str, dict[str, Any]], list[
             "resume_step": resume_step,
         }
 
+    try:
+        from audit_state_io import read_normalized_workspace_events
+        _status, events, _mode = read_normalized_workspace_events(workspace)
+    except Exception:
+        events = []
+
     result_documents: list[tuple[str, str, dict[str, Any]]] = []
     for path in _named_regular_files(workspace, "verification-result.json"):
         relative = path.relative_to(workspace).as_posix()
@@ -266,11 +405,21 @@ def _structured_facts(workspace: Path) -> tuple[dict[str, dict[str, Any]], list[
             apply(f"artifact:{relative}", True, "STRUCTURED_RESULT_INCOMPLETE", relative)
             continue
         result_documents.append((str(document.get("finished_at") or ""), relative, document))
+    recovered_precondition_identities: set[str] = set()
     for _finished_at, relative, document in sorted(result_documents):
         case_id = str(document.get("case_id") or "").strip()
         status = str(document.get("wrapper_status") or document.get("status") or "").strip()
         authority_failed = document.get("authority_event_committed") is False or status == "blocked_authority_event_commit"
-        if authority_failed or status in STRUCTURED_BLOCKED_STATUSES or status.startswith("blocked_"):
+        identity = f"case:{case_id}"
+        if _is_state_precondition_refusal(document, status) and _precondition_recovery_proven(
+            events,
+            case_id=case_id,
+            result_relative=relative,
+            finished_at=_finished_at,
+        ):
+            recovered_precondition_identities.add(identity)
+            apply(identity, False, "blocked_state_precondition_recovered", relative)
+        elif authority_failed or status in STRUCTURED_BLOCKED_STATUSES or status.startswith("blocked_"):
             apply(f"case:{case_id}", True, status or "authority_event_commit_failure", relative, resume_step=str(document.get("resume_step") or ""))
         elif status in STRUCTURED_RESOLVED_STATUSES and document.get("authority_event_committed") is not False:
             apply(f"case:{case_id}", False, status, relative)
@@ -313,14 +462,14 @@ def _structured_facts(workspace: Path) -> tuple[dict[str, dict[str, Any]], list[
                 state = str(item.get("state") or "").strip()
                 docker_status = str(item.get("docker_status") or "").strip()
                 if item_id and (state or docker_status):
+                    if any(
+                        _is_generated_precondition_disposition(item, identity)
+                        for identity in recovered_precondition_identities
+                    ):
+                        continue
                     blocked = state in {"candidate", "blocked", "unverified"} or docker_status in {"blocked", "timed_out", "dirty_state"}
                     apply(f"disposition:{item_id}", blocked, docker_status or state, "audit-disposition.json")
 
-    try:
-        from audit_state_io import read_normalized_workspace_events
-        _status, events, _mode = read_normalized_workspace_events(workspace)
-    except Exception:
-        events = []
     for event in events:
         name = str(event.get("event") or "")
         details = event.get("details") if isinstance(event.get("details"), dict) else {}
@@ -328,7 +477,26 @@ def _structured_facts(workspace: Path) -> tuple[dict[str, dict[str, Any]], list[
         if not case_id:
             subjects = event.get("subjects") if isinstance(event.get("subjects"), list) else []
             case_id = next((str(subject).split(":", 1)[1] for subject in subjects if isinstance(subject, str) and subject.startswith("verification:")), "")
-        if name == "verification_case_blocked" or (event.get("stage") == "verification" and event.get("status") == "blocked"):
+        r2_verification_block = (
+            name != "finalization_failed"
+            and event.get("schema_version") == 2
+            and event.get("stage") == "verification"
+            and event.get("status") == "blocked"
+            and event.get("transition_kind") == "block"
+        )
+        r2_docker_gate_block = (
+            name == "docker_gate_blocked"
+            and event.get("schema_version") == 2
+            and event.get("status") == "blocked"
+            and event.get("transition_kind") == "block"
+        )
+        legacy_verification_block = (
+            not event.get("schema_version")
+            and event.get("stage") == "verification"
+            and event.get("status") == "blocked"
+        )
+        named_verification_case_block = name == "verification_case_blocked"
+        if named_verification_case_block or r2_verification_block or r2_docker_gate_block or legacy_verification_block:
             apply(f"case:{case_id}" if case_id else "workspace:verification", True, str(details.get("legacy_event_status") or name), "audit-events.jsonl", resume_step=str(event.get("resume_step") or ""))
         elif name in {"verification_case_completed", "verification_case_rejected"} and case_id:
             apply(f"case:{case_id}", False, str(details.get("legacy_event_status") or name), "audit-events.jsonl")

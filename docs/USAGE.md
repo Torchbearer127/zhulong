@@ -205,6 +205,34 @@ The workspace stores candidate findings, false positives, unverified leads,
 handoff notes, Docker status, runtime status, evidence, and confirmed
 vulnerability packages if any are confirmed.
 
+### Default Source Search Scope
+
+For a target that is itself a Git work-tree, startup keeps the audit workspace
+inside the target repository and configures its local search scope so generated
+workspace files do not appear in that Git root's default `git status --short`
+or `rg --files` view. Zhulong adds exact rules for the current workspace and
+`.asr-latest-workspace` to the repository-private `.git/info/exclude`; it does
+not edit `.gitignore`, tracked source, `HEAD`, or existing user rules. A linked
+worktree uses its resolved common Git metadata, so the rule also applies to
+other worktrees using that common metadata; a root directory with the same
+workspace name is ignored there as well. For a non-Git target, Zhulong writes
+the same rules to a target-local `.ignore`, which `rg --files` reads. A
+directory below an outer Git repository is treated as non-Git for this
+purpose: only the child directory's `.ignore` is considered, and outer Git
+metadata is not changed. In that case, the outer repository's own
+`git status --short` may still show the new workspace directory,
+`.asr-latest-workspace`, and the child `.ignore`; no clean Git-status guarantee
+is made.
+
+If the helper cannot safely configure the target-local search scope, bootstrap,
+refresh, or startup exits non-zero. Workspace creation may already be partial;
+this does not mean the search scope was cleaned. Zhulong does not remove an
+existing or user workspace and does not follow unsafe metadata to force
+cleanup. Correct the target-local configuration, then reuse or refresh the
+workspace.
+This behavior is verified for the default Git and ripgrep views; external
+scanners may use different ignore semantics and are not assumed to follow it.
+
 If Docker is unavailable or the verification environment is unsafe, Zhulong
 should record the blocker and pause verification instead of running proof-of-
 concept commands directly on the host.

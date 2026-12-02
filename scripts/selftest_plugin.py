@@ -166,6 +166,7 @@ REQUIRED_FILES = [
     "assets/references/path-traversal-checklist.md",
     "assets/references/prototype-pollution-checklist.md",
     "scripts/bootstrap_verification_workspace.sh",
+    "scripts/configure_target_search_scope.py",
     "scripts/asr_start.sh",
     "scripts/resolve_skill_root.sh",
     "scripts/zhulong_audit.sh",
@@ -173,6 +174,7 @@ REQUIRED_FILES = [
     "scripts/check_docker_gate.sh",
     "scripts/selftest_issue36_source_recon.py",
     "scripts/selftest_issue39_initial_actions.py",
+    "scripts/selftest_issue41_target_search_scope.py",
     "scripts/check_omc_runtime.sh",
     "scripts/check_sandbox_preflight.py",
     "scripts/check_security_tooling.sh",
@@ -213,6 +215,7 @@ REQUIRED_FILES = [
     "scripts/selftest_stage_recovery_diagnostics.py",
     "scripts/selftest_rh2_safe_persistence.py",
     "scripts/selftest_rh2_finalization.py",
+    "scripts/selftest_issue40_precondition_recovery.py",
     "scripts/selftest_issue33_workspace_cli.py",
     "scripts/selftest_issue50_replay_oracle.py",
     "scripts/selftest_rh3_context_protocol.py",
@@ -374,9 +377,11 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/resolve_skill_root.sh",
     "scripts/zhulong_audit.sh",
     "scripts/bootstrap_verification_workspace.sh",
+    "scripts/configure_target_search_scope.py",
     "scripts/check_docker_gate.sh",
     "scripts/selftest_issue36_source_recon.py",
     "scripts/selftest_issue39_initial_actions.py",
+    "scripts/selftest_issue41_target_search_scope.py",
     "scripts/check_omc_runtime.sh",
     "scripts/check_sandbox_preflight.py",
     "scripts/check_security_tooling.sh",
@@ -395,6 +400,7 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/selftest_stage_recovery_diagnostics.py",
     "scripts/selftest_rh2_safe_persistence.py",
     "scripts/selftest_rh2_finalization.py",
+    "scripts/selftest_issue40_precondition_recovery.py",
     "scripts/selftest_issue33_workspace_cli.py",
     "scripts/selftest_issue50_replay_oracle.py",
     "scripts/selftest_rh3_context_protocol.py",
@@ -15729,6 +15735,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
          str(skill_root / "scripts/recover_audit_state.py"),
          str(skill_root / "scripts/selftest_rh2_safe_persistence.py"),
          str(skill_root / "scripts/selftest_rh2_finalization.py"),
+         str(skill_root / "scripts/selftest_issue40_precondition_recovery.py"),
          str(skill_root / "scripts/selftest_issue33_workspace_cli.py"),
          str(skill_root / "scripts/selftest_rh3_context_protocol.py"),
          str(skill_root / "scripts/selftest_rh3_1_tool_registry_stage_binding.py"),
@@ -15761,6 +15768,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
          str(skill_root / "scripts/finalize_audit_workspace.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_rh2_safe_persistence.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_rh2_finalization.py")], skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_issue40_precondition_recovery.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue33_workspace_cli.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue50_replay_oracle.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_rh3_context_protocol.py")], skill_root)
@@ -15774,6 +15782,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
     exercise_root_skill_kernel_contract(skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue36_source_recon.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue39_initial_actions.py")], skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_issue41_target_search_scope.py")], skill_root)
     exercise_recon_result_contract(skill_root)
     exercise_triage_batch_and_stage_finalization(skill_root)
     exercise_finding_contract_validators(skill_root)
@@ -16453,6 +16462,7 @@ def main() -> None:
     exercise_root_skill_kernel_contract(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue36_source_recon.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue39_initial_actions.py")], plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue41_target_search_scope.py")], plugin_root)
     exercise_recon_result_contract(plugin_root)
     exercise_triage_batch_and_stage_finalization(plugin_root)
     exercise_finding_contract_validators(plugin_root)
@@ -17054,6 +17064,7 @@ def main() -> None:
          str(plugin_root / "scripts/validate_audit_protocol.py"),
          str(plugin_root / "scripts/selftest_rh2_safe_persistence.py"),
          str(plugin_root / "scripts/selftest_rh2_finalization.py"),
+         str(plugin_root / "scripts/selftest_issue40_precondition_recovery.py"),
          str(plugin_root / "scripts/selftest_issue33_workspace_cli.py"),
          str(plugin_root / "scripts/selftest_rh3_context_protocol.py"),
          str(plugin_root / "scripts/selftest_rh3_1_tool_registry_stage_binding.py"),
@@ -17081,6 +17092,7 @@ def main() -> None:
          str(plugin_root / "scripts/finalize_audit_workspace.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_rh2_safe_persistence.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_rh2_finalization.py")], plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue40_precondition_recovery.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue33_workspace_cli.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue50_replay_oracle.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_rh3_context_protocol.py")], plugin_root)

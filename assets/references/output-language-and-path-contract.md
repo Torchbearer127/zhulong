@@ -42,6 +42,8 @@ fields, filenames, source quotations, and original output retain their bytes.
 | Container image | 镜像 | Not interchangeable with a running container. |
 | Agent skill | `skill` | Do not alternate with “技能” or `Skill` in ordinary prose; preserve `SKILL.md` and other exact identifiers. |
 | Audit workspace | 审计工作区; 工作区 after context is established | Do not alternate with `Workspace` in ordinary prose. |
+| Git working tree | Git 工作树 | Distinguish a Git checkout from the audit workspace. |
+| Linked Git worktree | 链接工作树 | A separate Git checkout that shares common repository metadata; not a symlinked directory. |
 | Health check | 健康检查 | Preserve the configuration key `healthcheck` when naming the actual field. |
 | Replay | 复现 | Use 复现脚本 / 复现日志 for the script or log; preserve identifiers containing `replay`. |
 | Staging directory | 暂存目录 | Distinguish from the Git 暂存区 and preserve literal `.staging` paths. |

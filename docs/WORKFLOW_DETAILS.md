@@ -1310,9 +1310,22 @@ direct child of a real target directory.
 `blocked_verification.py` first consumes structured verification results,
 verdicts, dispositions and normalized events. An unresolved identity-specific
 `blocked_*`, timeout, unsafe-sandbox, missing-image/runtime, or authority-event
-failure blocks completion. Only a later structured result for the same case or
-candidate identity can resolve it; text scanning is a conservative fallback
-for historical R1 workspaces and skips examples/resolved sentences.
+failure blocks completion. A complete producer-shaped pre-execution
+`blocked_state_precondition` record is the narrow exception: it can be marked
+recovered only by a later authoritative R2 transition bound to the same case
+or evidence reference, entering `verification/running` or
+`severity_escalation/running`. The recovery timestamp must be strictly later;
+second-level timestamp equality is not treated as proof of ordering. This
+exception does not resolve Docker/runtime, authority-event, or safety blockers.
+For other unresolved Docker/runtime blockers, only a later structured result
+for the same case or candidate identity can resolve the blocker.
+R2 verification-stage `blocked`/`block` events and explicit
+`docker_gate_blocked` events remain material; only the finalizer's derived
+`finalization_failed` failure record is excluded. Text scanning is a conservative
+fallback for historical R1 workspaces and skips examples/resolved sentences.
+The producer's `verification_case_blocked` event is still recognized as a
+blocker by name in `verification`, `severity_escalation`, and the legacy
+`candidate_verifying` form.
 
 Publishable R1 text, `tested_ref`, handoff and checkpoint fields share the
 portable classifier. Local absolute paths, credentials, private keys, tokens

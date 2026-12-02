@@ -6,6 +6,10 @@ Use this checklist before publishing a tagged open-source release of Zhulong
 - [ ] Preserve Ubuntu/macOS regression logs, selected suite IDs, durations and
   exit codes for the release candidate. A workflow definition alone is not a
   passing CI result; see [Regression Checks](REGRESSION_CHECKS.md).
+- [ ] Full aggregate selftests (source and installed) and the
+  `target-search-scope` selftest run only with PATH-visible Git and ripgrep
+  (`rg`); record the `git` and `rg` paths and versions. Record missing
+  prerequisites; do not claim a passing run.
 
 ## 1. Positioning
 
@@ -165,8 +169,14 @@ Use this checklist before publishing a tagged open-source release of Zhulong
   evidence fails the assertion.
 - [ ] `blocked_verification.py` consumes structured verification-result,
   verdict, disposition and event facts before conservative historical text
-  fallback; only a later structured result for the same identity resolves an
-  unresolved Docker/runtime blocker.
+  fallback. A complete pre-execution `blocked_state_precondition` record is
+  resolved only by a strictly later, authoritative, case/evidence-bound R2
+  recovery into verification or severity-escalation running; equal-second
+  timestamps do not prove ordering. Docker/runtime, authority-event, safety,
+  verification-stage block, and `docker_gate_blocked` facts remain blockers,
+  while the finalizer's derived `finalization_failed` failure record is ignored.
+  Other unresolved Docker/runtime blockers resolve only from a later structured
+  result for the same case or candidate identity.
 - [ ] Handoff/status consistency is mechanically checked: zero validated
   confirmed bundles cannot be described as confirmed-bundle completion, formal
   seeded variant completion/readiness, or bundle-ready Docker/code-level

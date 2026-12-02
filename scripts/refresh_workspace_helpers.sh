@@ -171,6 +171,7 @@ copy_helper_if_present() {
 }
 
 copy_helper "$SKILL_DIR/scripts/asr_start.sh" "$WORKSPACE_DIR/bin/asr-start.sh"
+copy_helper "$SKILL_DIR/scripts/configure_target_search_scope.py" "$WORKSPACE_DIR/bin/configure-target-search-scope.py"
 copy_helper "$SKILL_DIR/scripts/asr_exec.sh" "$WORKSPACE_DIR/bin/asr-exec.sh"
 copy_helper "$SKILL_DIR/scripts/check_docker_gate.sh" "$WORKSPACE_DIR/bin/check-docker-gate.sh"
 copy_helper "$SKILL_DIR/scripts/check_omc_runtime.sh" "$WORKSPACE_DIR/bin/check_omc_runtime.sh"
@@ -259,6 +260,12 @@ write_controlled_adapter "$WORKSPACE_DIR/scripts/validate-recon-result.py" '' 'v
 write_controlled_adapter "$WORKSPACE_DIR/scripts/validate-triage-batch.py" '' 'validate-triage-batch.py' 'python3'
 write_controlled_adapter "$WORKSPACE_DIR/scripts/create-workspace-checkpoint.py" '' 'create-workspace-checkpoint.py' 'python3'
 write_controlled_adapter "$WORKSPACE_DIR/scripts/validate-workspace-checkpoint.py" '' 'validate-workspace-checkpoint.py' 'python3'
+write_controlled_adapter "$WORKSPACE_DIR/scripts/configure-target-search-scope.py" '' 'configure-target-search-scope.py' 'python3'
+
+python3 "$WORKSPACE_DIR/bin/configure-target-search-scope.py" \
+  --target-dir "$(cd "$WORKSPACE_DIR/.." && pwd)" \
+  --workspace-name "$(basename "$WORKSPACE_DIR")" \
+  --json
 
 if [[ -f "$WORKSPACE_DIR/bin/write-audit-event.py" ]]; then
   python3 "$WORKSPACE_DIR/bin/write-audit-event.py" \

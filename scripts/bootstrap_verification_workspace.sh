@@ -25,6 +25,7 @@ What it creates:
       asr-exec.sh
       check-docker-gate.sh
       check_omc_runtime.sh
+      configure-target-search-scope.py
       check_security_tooling.sh
       validate-tool-registry.py
       tool-registry.json
@@ -431,6 +432,16 @@ copy_file \
   "$SKILL_DIR/scripts/asr_start.sh" \
   "$WORKSPACE_DIR/bin/asr-start.sh"
 chmod +x "$WORKSPACE_DIR/bin/asr-start.sh"
+copy_file \
+  "$SKILL_DIR/scripts/configure_target_search_scope.py" \
+  "$WORKSPACE_DIR/bin/configure-target-search-scope.py"
+chmod +x "$WORKSPACE_DIR/bin/configure-target-search-scope.py"
+write_text_file "$WORKSPACE_DIR/scripts/configure-target-search-scope.py" '#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 "$SCRIPT_DIR/../bin/configure-target-search-scope.py" "$@"
+'
+chmod +x "$WORKSPACE_DIR/scripts/configure-target-search-scope.py"
 write_text_file "$WORKSPACE_DIR/scripts/asr-start.sh" '#!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -879,6 +890,11 @@ copy_file \
 copy_file \
   "$SKILL_DIR/assets/confirmed-vuln-report-template.docx" \
   "$WORKSPACE_DIR/confirmed/confirmed-vuln-report-template.docx"
+
+python3 "$WORKSPACE_DIR/bin/configure-target-search-scope.py" \
+  --target-dir "$TARGET_DIR" \
+  --workspace-name "$WORKSPACE_NAME" \
+  --json
 
 python3 "$WORKSPACE_DIR/bin/manage-docker-resources.py" \
   --workspace-dir "$WORKSPACE_DIR" \
