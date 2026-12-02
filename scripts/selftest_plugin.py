@@ -173,6 +173,7 @@ REQUIRED_FILES = [
     "scripts/prepare_target_repo.sh",
     "scripts/check_docker_gate.sh",
     "scripts/selftest_issue36_source_recon.py",
+    "scripts/selftest_issue37_startup_output.py",
     "scripts/selftest_issue39_initial_actions.py",
     "scripts/selftest_issue41_target_search_scope.py",
     "scripts/check_omc_runtime.sh",
@@ -380,6 +381,7 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/configure_target_search_scope.py",
     "scripts/check_docker_gate.sh",
     "scripts/selftest_issue36_source_recon.py",
+    "scripts/selftest_issue37_startup_output.py",
     "scripts/selftest_issue39_initial_actions.py",
     "scripts/selftest_issue41_target_search_scope.py",
     "scripts/check_omc_runtime.sh",
@@ -15781,6 +15783,8 @@ def selftest_installed_skill(skill_root: Path) -> None:
     exercise_context_planning_contract(skill_root)
     exercise_root_skill_kernel_contract(skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue36_source_recon.py")], skill_root)
+    for case in ("test_default_json_advice", "test_local_entrypoints", "test_failure_diagnostics"):
+        run([sys.executable, str(skill_root / "scripts/selftest_issue37_startup_output.py"), f"StartupOutput.{case}"], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue39_initial_actions.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue41_target_search_scope.py")], skill_root)
     exercise_recon_result_contract(skill_root)
@@ -16461,6 +16465,8 @@ def main() -> None:
     exercise_context_planning_contract(plugin_root)
     exercise_root_skill_kernel_contract(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue36_source_recon.py")], plugin_root)
+    for case in ("test_default_json_advice", "test_local_entrypoints", "test_failure_diagnostics"):
+        run([sys.executable, str(plugin_root / "scripts/selftest_issue37_startup_output.py"), f"StartupOutput.{case}"], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue39_initial_actions.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue41_target_search_scope.py")], plugin_root)
     exercise_recon_result_contract(plugin_root)

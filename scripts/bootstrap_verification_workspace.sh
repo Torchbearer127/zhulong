@@ -88,6 +88,7 @@ What it creates:
 Notes:
   - PoCs must still be executed inside Docker, never on the host.
   - Existing files are preserved unless --force is supplied.
+  - Use --verbose to show per-file write/preserve details.
 EOF
 }
 
@@ -97,6 +98,13 @@ WORKSPACE_NAME_EXPLICIT="0"
 OUTPUT_LANGUAGE="zh-CN"
 SUMMARY_LANGUAGE="zh-CN"
 FORCE="0"
+VERBOSE="0"
+
+file_message() {
+  if [[ "$VERBOSE" == "1" ]]; then
+    printf '%s\n' "$1"
+  fi
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -119,6 +127,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --force)
       FORCE="1"
+      shift
+      ;;
+    --verbose)
+      VERBOSE="1"
       shift
       ;;
     -h|--help)
@@ -322,11 +334,11 @@ copy_file() {
   mkdir -p "$(dirname "$dst")"
   validate_existing_file_target "$dst"
   if [[ -e "$dst" && "$FORCE" != "1" ]]; then
-    echo "preserve $dst"
+    file_message "preserve $dst"
     return
   fi
   cp "$src" "$dst"
-  echo "write    $dst"
+  file_message "write    $dst"
 }
 
 write_text_file() {
@@ -336,11 +348,11 @@ write_text_file() {
   mkdir -p "$(dirname "$dst")"
   validate_existing_file_target "$dst"
   if [[ -e "$dst" && "$FORCE" != "1" ]]; then
-    echo "preserve $dst"
+    file_message "preserve $dst"
     return
   fi
   printf '%s' "$content" > "$dst"
-  echo "write    $dst"
+  file_message "write    $dst"
 }
 
 write_state_event() {
@@ -414,7 +426,7 @@ finally:
         except FileNotFoundError:
             pass
 PY
-echo "write    $TARGET_DIR/.asr-latest-workspace"
+file_message "write    $TARGET_DIR/.asr-latest-workspace"
 
 write_state_event \
   --workspace-dir "$WORKSPACE_DIR" \
@@ -910,39 +922,8 @@ cat <<EOF
 
 Workspace ready: $WORKSPACE_DIR
 
-Suggested next steps:
-  1. Preferred one-shot entrypoint:
-       bash $WORKSPACE_DIR/bin/asr-start.sh --repo-root $TARGET_DIR
-  2. Inspect $WORKSPACE_DIR/asr-config.json and keep output_language plus confirmed_output_dir consistent throughout the audit.
-     Current defaults:
-       output_language=$OUTPUT_LANGUAGE
-       summary_language=$SUMMARY_LANGUAGE
-  3. For a stable first-pass scan, prefer:
-       bash $WORKSPACE_DIR/bin/run-initial-probes.sh --repo-root $TARGET_DIR
-     Then read the lightweight handoff:
-       python3 $WORKSPACE_DIR/bin/render-handoff-summary.py --workspace-dir $WORKSPACE_DIR --repo-root $TARGET_DIR
-       $WORKSPACE_DIR/handoff-summary.md
-  4. Before any PoC or exploit verification, enforce the Docker gate:
-       bash $WORKSPACE_DIR/bin/check-docker-gate.sh --repo-root $TARGET_DIR
-     If this fails, stop verification, keep the audit inside $WORKSPACE_DIR, and resume only after Docker is fixed.
-     For individual verification cases, prefer the timeout/resource-limited runner:
-       bash $WORKSPACE_DIR/bin/run-verification-case.sh --workspace-dir $WORKSPACE_DIR --case-id <case-id> --mode docker-run --image <local-image> --timeout-seconds 300 --expected-oracle <token-or-regex> -- <container command...>
-  5. For any Bash command that uses relative paths, anchor it with:
-       bash $WORKSPACE_DIR/bin/asr-exec.sh --repo-root -- <command...>
-     or:
-       bash $WORKSPACE_DIR/bin/asr-exec.sh --workspace-root -- <command...>
-  6. Start the target service in Docker or Docker Compose.
-  7. Attach the attacker container to the target Docker network.
-  8. Write PoCs under $WORKSPACE_DIR/poc
-  9. Save verification evidence under $WORKSPACE_DIR/evidence
-  10. Fill $WORKSPACE_DIR/confirmed/findings.example.json with confirmed findings only.
-  11. If you started from a single-language draft, scaffold bilingual fields with:
-       python3 $WORKSPACE_DIR/bin/scaffold-bilingual-findings.py --input $WORKSPACE_DIR/confirmed/findings.json --output $WORKSPACE_DIR/confirmed/findings.bilingual.json --primary-language $OUTPUT_LANGUAGE
-  12. Validate every final bundle with:
-       python3 $WORKSPACE_DIR/bin/validate-report-bundle.py --bundle-dir $WORKSPACE_DIR/confirmed/<bundle-dir>
-  13. Or batch-validate everything under confirmed/ with:
-       python3 $WORKSPACE_DIR/bin/validate-all-report-bundles.py --confirmed-dir $WORKSPACE_DIR/confirmed
-
-Reminder:
-  PoCs must be sent and executed in Docker, never from the host shell against a host-local process.
+Next:
+  Review the current handoff: $WORKSPACE_DIR/handoff-summary.md
+  Configuration: $WORKSPACE_DIR/asr-config.json
+  PoCs must run in Docker or Docker Compose, never on the host.
 EOF

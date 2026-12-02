@@ -136,6 +136,19 @@ The agent prompt is the normal path. The terminal launcher is useful when you
 want to clone or prepare the repository first, or when you want a machine-readable
 startup summary.
 
+Default output shows workspace paths, Docker/runtime status, and one next-step
+block derived from the existing handoff and `next-actions.json`. Use `--verbose`
+for tooling detection and toolchain plan details, or `--json` for the unchanged
+machine-readable summary. Errors remain visible, including helper diagnostics
+written to stdout (forwarded to stderr by the launcher on failure). Direct
+`bootstrap_verification_workspace.sh --verbose` also shows per-file write/preserve
+details; direct bootstrap and local prepare keep their failure diagnostics.
+If advice cannot be derived, startup displays `guidance unavailable` and keeps
+the diagnostics without changing authority gates or the existing startup exit semantics.
+Current-session teammate PID notices appear with `--verbose` or
+`--prompt-runtime-pid-review`. Those processes must not be terminated as stale
+residue; PID review does not signal processes.
+
 Start from a remote repository:
 
 ```bash
@@ -188,6 +201,7 @@ processes.
 | `--ref REF` | You need a specific branch or tag. | Applies to remote sources. |
 | `--force` | You need to recreate safe conflicting files during setup. | Do not use it to hide Docker residue or overwrite evidence. |
 | `--skip-plan` | You are debugging startup and want to skip tool planning. | Normal audit runs should not need it. |
+| `--verbose` | You need tooling detection and toolchain plan details. | JSON output takes precedence. |
 | `--prompt-runtime-pid-review` | You want a visible terminal reminder about suspicious multi-agent worker processes. | Review-only; no process cleanup. |
 | `--json` | You want machine-readable startup output. | Useful for wrappers or scripts. |
 | `--print-skill-root` | You want to inspect the resolved source or installed skill root. | Safe diagnostic; does not start an audit. |

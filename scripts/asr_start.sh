@@ -23,6 +23,7 @@ Options:
   --ref REF                   Branch or tag for remote clone
   --force                     Recreate conflicting clone/workspace files when safe
   --skip-plan                 Skip toolchain planning
+  --verbose                   Include tooling detection and toolchain plan details
   --prompt-runtime-pid-review
                               Print an end-of-startup operator review block for suspect OMC teammate PIDs.
                               Default is quiet: write runtime details to workspace docs/status only.
@@ -42,16 +43,31 @@ REF=""
 FORCE="0"
 SKIP_PLAN="0"
 JSON_OUTPUT="0"
+VERBOSE="0"
 PROMPT_RUNTIME_PID_REVIEW="0"
 docker_gate_status="unknown"
 docker_gate_audit_log=""
 docker_gate_message=""
 
 run_with_optional_quiet() {
-  if [[ "$JSON_OUTPUT" == "1" ]]; then
-    "$@" >/dev/null
+  local output result
+  if ! output="$(mktemp "${TMPDIR:-/tmp}/zhulong-startup.XXXXXX" 2>/dev/null)" &&
+     ! output="$(mktemp /tmp/zhulong-startup.XXXXXX 2>/dev/null)"; then
+    # Preserve execution and diagnostics if output capture is unavailable.
+    if "$@" >&2; then
+      return 0
+    else
+      return "$?"
+    fi
+  fi
+  if "$@" >"$output"; then
+    rm -f "$output"
   else
-    "$@"
+    result=$?
+    # Some helpers report failures as JSON on stdout, not stderr.
+    cat "$output" >&2
+    rm -f "$output"
+    return "$result"
   fi
 }
 
@@ -151,6 +167,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --json)
       JSON_OUTPUT="1"
+      shift
+      ;;
+    --verbose)
+      VERBOSE="1"
       shift
       ;;
     -h|--help)
@@ -317,7 +337,7 @@ PY
 fi
 
 cat <<EOF
-Zhulong workspace ready.
+Zhulong workspace prepared.
 
 Repository root:
   $REPO_ROOT
@@ -333,7 +353,7 @@ Docker gate:
   status=$docker_gate_status
 EOF
 
-if [[ -n "$ignored_current_session_pids" ]]; then
+if [[ -n "$ignored_current_session_pids" && ( "$VERBOSE" == "1" || "$PROMPT_RUNTIME_PID_REVIEW" == "1" ) ]]; then
   cat <<EOF
 Current-session teammate PIDs ignored automatically:
   $ignored_current_session_pids
@@ -387,43 +407,60 @@ if [[ -n "$docker_gate_message" ]]; then
 EOF
 fi
 
-if [[ "$docker_gate_status" == "blocked" ]]; then
+if [[ "$VERBOSE" == "1" ]]; then
   cat <<EOF
-
-============================================================
-Verification Paused By Docker Gate
-============================================================
-The audit did not crash. It paused because Docker is unavailable.
-Do not switch to host-local verification.
-Review the audit log:
-  ${docker_gate_audit_log:-$WORKSPACE_DIR/audit-log.md}
-Fix Docker/OrbStack first, then resume from the same repo workspace.
-============================================================
-EOF
-fi
-
-cat <<EOF
 
 Tooling summary:
 $tooling_output
 EOF
 
-if [[ -n "$plan_output" ]]; then
-  cat <<EOF
+  if [[ -n "$plan_output" ]]; then
+    cat <<EOF
 
 Toolchain plan:
 $plan_output
 EOF
+  fi
 fi
 
-cat <<'EOF'
+# Derive advice with the existing contract; display values strictly as data.
+next_actions_json=""
+if run_with_optional_quiet python3 "$WORKSPACE_DIR/bin/render-handoff-summary.py" \
+  --workspace-dir "$WORKSPACE_DIR" --repo-root "$REPO_ROOT"; then
+  if next_actions_json="$(python3 "$WORKSPACE_DIR/bin/render-next-actions.py" \
+    --workspace-dir "$WORKSPACE_DIR" --repo-root "$REPO_ROOT" --json)"; then
+    :
+  else
+    printf '%s\n' "$next_actions_json" >&2
+    next_actions_json=""
+  fi
+fi
+python3 - "$WORKSPACE_DIR" "$docker_gate_status" "$next_actions_json" <<'PY'
+import json
+import sys
+from pathlib import Path
 
-Next:
-  1. In Claude Code, invoke the `zhulong` skill directly.
-  2. If this target is on GitHub, prefer `gh` for advisories, issues, pull requests, commits, releases, and patch-history lookup.
-  3. If runtime mode is `native_team_ready`, prefer `/team` first.
-  4. If runtime mode is `single_agent_only`, continue in single-agent mode.
-  5. Before any PoC or exploit verification, check the Docker gate summary above.
-  6. If `docker_gate=blocked`, do not verify on the host. Fix Docker, inspect $WORKSPACE_DIR/audit-log.md, and then resume from the same repo workspace.
-  7. Run PoCs only inside Docker or Docker Compose.
-EOF
+workspace = Path(sys.argv[1])
+if not sys.argv[3]:
+    print("\nNext: guidance unavailable; inspect the diagnostics above.")
+    print(f"  Workspace: {workspace}")
+    print(f"  Review authority inputs and regenerate: {workspace / 'handoff-summary.md'}")
+    print("  PoC and exploit verification remain Docker-only; no confirmation authority is granted.")
+    sys.exit(0)
+document = json.loads(sys.argv[3])["state"]
+handoff = json.loads((workspace / "handoff-state.json").read_text(encoding="utf-8"))
+print(f"\nNext: {handoff['stage']}/{handoff['status']} ({document['classification']})")
+if sys.argv[2] in {"blocked", "unavailable"}:
+    print("  Docker verification is paused; restore Docker, never verify on the host.")
+if document["actions"]:
+    action = document["actions"][0]
+    entrypoint = action["suggested_entrypoint"]
+    print(f"  {action['blocking_code']}: {entrypoint['name']}")
+    for parameter in entrypoint["parameters"]:
+        value = workspace / parameter["value"] if parameter["name"] == "artifact" else parameter["value"]
+        print(f"  {parameter['name']}: {value}")
+print(f"  Review: {workspace / 'next-actions.json'}")
+print(f"  Handoff: {workspace / 'handoff-summary.md'}")
+print("  PoC and exploit verification remain Docker-only; advice grants no confirmation authority.")
+print("  Tooling and plan details: rerun startup with --verbose (or --json).")
+PY

@@ -212,14 +212,4 @@ Prepared repository:
   workspace_dir: $WORKSPACE_DIR
   clone_method: $CLONE_METHOD
 
-Next:
-  - if this target is on GitHub, prefer gh for clone, advisories, issues, pull requests, commits, releases, and patch-history lookup
-  - inspect $WORKSPACE_DIR/fingerprint.md
-  - inspect $WORKSPACE_DIR/asr-config.json
-  - run $WORKSPACE_DIR/bin/check_omc_runtime.sh
-  - or, after changing directory to $WORKSPACE_DIR, run: bash scripts/check_omc_runtime.sh
-  - before any PoC or exploit verification, run: bash $WORKSPACE_DIR/bin/check-docker-gate.sh --repo-root $REPO_DIR
-  - if Docker gate fails, stop verification, inspect $WORKSPACE_DIR/audit-log.md, fix Docker, and resume from the same repo workspace
-  - launch the target in Docker
-  - send PoCs only from Docker or Docker Compose
 EOF

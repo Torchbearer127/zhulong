@@ -122,6 +122,17 @@ skill 提示词不能代替工具权限控制。只在明确授权的目标和�
 
 使用 Agent 提示词是常规路径。终端启动脚本适合需要预先克隆仓库、准备环境，或者需要机器可读启动摘要的场景。
 
+默认输出包含工作区路径、docker 与运行时状态，以及一段根据现有交接状态和
+`next-actions.json` 得出的下一步。查看工具检测和工具链规划详情可加
+`--verbose`；`--json` 的机器可读摘要保持不变。错误诊断仍会显示；辅助脚本失败时，
+启动器会将辅助脚本写入标准输出的失败诊断转到标准错误。直接运行
+`bootstrap_verification_workspace.sh --verbose` 还会显示逐文件写入和保留记录；
+独立创建工作区和准备本地仓库的入口也保留失败诊断。
+无法推导建议时，启动器会明确显示 `guidance unavailable` 并保留诊断，
+不改变权威门禁和原有启动退出语义。
+使用 `--verbose` 或 `--prompt-runtime-pid-review` 时，还会显示当前会话协作进程的
+PID。不得将这些进程当作陈旧残留终止；PID 复核不会向进程发送信号。
+
 从远程仓库开始：
 
 ```bash
@@ -173,6 +184,7 @@ bash scripts/zhulong_audit.sh --repo-root /path/to/repo --prompt-runtime-pid-rev
 | `--ref REF` | 指定远程分支或标签。 | 仅用于远程仓库模式。 |
 | `--force` | 在安全前提下强制重建冲突文件。 | 禁止用它隐藏 docker 残留或覆盖关键证据。 |
 | `--skip-plan` | 调试启动阶段，跳过工具规划。 | 普通审计过程中不建议使用。 |
+| `--verbose` | 查看工具检测和工具链规划详情。 | 同时指定 `--json` 时优先输出 JSON。 |
 | `--prompt-runtime-pid-review` | 终端显式提醒可疑 Agent 进程。 | 仅供只读复核，不做自动清理。 |
 | `--json` | 需要机器可读的启动输出。 | 适合脚本集成或封装程序调用。 |
 | `--print-skill-root` | 查看当前解析到的源码或安装 skill 根目录。 | 安全诊断选项，不会启动审计。 |
