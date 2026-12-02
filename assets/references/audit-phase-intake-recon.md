@@ -8,8 +8,9 @@ production validators and gates linked below remain authoritative.
 
 - A local target repository and a timestamped audit workspace.
 - An exact tested ref recorded by the target contract.
-- Docker availability is checked before any dynamic verification, not during
-  source-only Recon.
+- Startup probes Docker availability as an observation, not a stage block.
+  Source-only Recon may complete after its own checks pass; dynamic verification
+  still requires Docker. An existing blocker is never cleared by a startup probe.
 
 ## Working path
 

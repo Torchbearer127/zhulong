@@ -23,6 +23,14 @@ being trapped in a long chat transcript or raw scanner output.
 
 ## Audit State Protocol R2
 
+Startup calls `check-docker-gate.sh --advisory`: Docker unavailability is recorded
+in the audit log and an observation event without changing stage/status or clearing
+an existing blocker. Source-only Recon may finish after target and coverage validation.
+Without `--advisory`, the check remains a blocking gate. Dynamic verification still
+requires Docker; real verification blockers, strict Docker cleanliness and workspace
+finalization checks are unchanged. Startup observations do not repair an unavailable
+Docker baseline or authorize later stages or host-side verification.
+
 The R2 protocol defines audit-events.jsonl as the authoritative append-only
 journal and stage-status.json as a derived materialized current-state view.
 Shape-valid records do not prove a vulnerability, Docker confirmation, bundle

@@ -5,19 +5,22 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  bash scripts/check_docker_gate.sh --repo-root <repo-root> [--workspace-dir <dir>] [--note "<text>"]
+  bash scripts/check_docker_gate.sh --repo-root <repo-root> [--workspace-dir <dir>] [--note "<text>"] [--advisory]
 
 Purpose:
   Enforce the Docker-only verification rule.
   If Docker is unavailable, append an audit log under the current audit workspace,
   summarize collected artifacts, and exit non-zero so the audit pauses safely instead of
   falling back to host-local verification.
+  --advisory records startup availability without changing stage/status or clearing
+  an existing blocker. Docker unavailability still returns non-zero.
 EOF
 }
 
 REPO_ROOT=""
 WORKSPACE_DIR=""
 NOTE=""
+ADVISORY="0"
 
 find_state_writer() {
   local script_dir
@@ -97,6 +100,10 @@ while [[ $# -gt 0 ]]; do
     --workspace-dir)
       WORKSPACE_DIR="${2:-}"
       shift 2
+      ;;
+    --advisory)
+      ADVISORY="1"
+      shift
       ;;
     --note)
       NOTE="${2:-}"
@@ -231,7 +238,11 @@ resume_step="Fix Docker/OrbStack, then run: bash <workspace-dir>/bin/check-docke
   echo ""
   echo "## $timestamp"
   echo ""
-  echo "- 状态：Docker 不可用，验证已暂停。"
+  if [[ "$ADVISORY" == "1" ]]; then
+    echo "- 状态：docker 不可用；纯源码审查可继续，动态验证须等待 docker 恢复。"
+  else
+    echo "- 状态：Docker 不可用，验证已暂停。"
+  fi
   echo "- 规则：严禁转去宿主机本地执行 PoC 或验证步骤。"
   if [[ -n "$NOTE" ]]; then
     echo "- 备注：$NOTE"
@@ -263,6 +274,24 @@ resume_step="Fix Docker/OrbStack, then run: bash <workspace-dir>/bin/check-docke
   cat "$TMP_OUT"
   echo '```'
 } >>"$LOG_FILE"
+
+if [[ "$ADVISORY" == "1" ]]; then
+  write_state_event \
+    --workspace-dir "$WORKSPACE_DIR" \
+    --target-repo "$REPO_ROOT" \
+    --event docker_gate_unavailable \
+    --stage current \
+    --status current \
+    --transition-kind observe \
+    --reason-code prerequisite_missing \
+    --message "Docker unavailable at startup; source-only Recon may continue. Dynamic verification requires Docker." \
+    --evidence-ref "audit-log.md"
+  rm -f "$TMP_OUT"
+  echo "docker_gate=unavailable"
+  echo "audit_log=$LOG_FILE"
+  echo "message=Docker unavailable; source-only Recon may continue. No host verification fallback."
+  exit 1
+fi
 
 write_state_event \
   --workspace-dir "$WORKSPACE_DIR" \
