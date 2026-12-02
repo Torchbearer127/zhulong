@@ -23,6 +23,13 @@ being trapped in a long chat transcript or raw scanner output.
 
 ## Audit State Protocol R2
 
+For an initial R2 workspace, next-actions can suggest preparing the target contract
+and Recon without accepting unknown target scope. A missing-contract index remains
+`blocked_invalid_authority`; its optional `checkout_commit` is only a read-only Git
+checkout hint, never a verified `tested_ref`. Invalid or conflicting authority still
+fails closed. With a valid target contract but no Recon, the index suggests preparing
+`recon-result.json`. These suggestions neither execute steps nor advance state.
+
 Startup calls `check-docker-gate.sh --advisory`: Docker unavailability is recorded
 in the audit log and an observation event without changing stage/status or clearing
 an existing blocker. Source-only Recon may finish after target and coverage validation.

@@ -1,6 +1,7 @@
 """Deterministic, advisory-only next-action derivation for a Zhulong workspace.
 
-This module deliberately has no process execution path.  It consumes the
+This module executes no suggested action. Its only direct process invocation
+reads Git checkout identity for narrowly scoped initialization guidance. It consumes the
 current handoff snapshot and the already validated structured candidate,
 verdict, Recon and journal material.  Its output is an index of suggestions,
 not an audit state transition or any kind of confirmation authority.
@@ -9,6 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -165,6 +169,16 @@ def _derive_actions(workspace: Path, handoff: dict[str, Any]) -> list[dict[str, 
     if handoff.get("integrity", {}).get("overall") != "valid":
         raise _error("AUTHORITY_INVALID", "current authority has unresolved integrity issues")
     actions = _recon_actions(workspace, handoff)
+    if (handoff.get("protocol_mode") == "r2"
+            and not any(handoff.get("counts", {}).values()) and handoff.get("stage") in {"intake", "recon"}
+            and handoff.get("status") == "running"
+            and handoff.get("recon", {}).get("status") == "missing"
+            and handoff.get("tested_ref", {}).get("verified") is True):
+        actions.append(_action("ENTRYPOINT_CHAIN_INCOMPLETE",
+            {"kind": "workspace", "id": "WORKSPACE", "path": None},
+            entrypoint="manual_review", outputs=[{"kind": "recon_result", "path": "recon-result.json"}],
+            facts=[_fact("audit-events.jsonl", handoff["integrity"]["journal_digest"], "authoritative_event_journal")],
+            evidence=["zhulong-target.yaml"], parameters=[{"name": "artifact", "value": "recon-result.json"}]))
     candidates = _candidate_facts(workspace, handoff)
     for candidate_id in sorted(candidates):
         candidate = candidates[candidate_id]
@@ -199,10 +213,48 @@ def _derive_actions(workspace: Path, handoff: dict[str, Any]) -> list[dict[str, 
     return sorted(actions, key=lambda item: (_PRIORITY[item["blocking_code"]], item["blocking_code"], item["subject"]["kind"], item["subject"]["id"], item["action_id"]))
 
 
+def _initialization_document(workspace: Path, repo_root: Path, handoff: dict[str, Any]) -> dict[str, Any] | None:
+    issues = handoff.get("integrity", {}).get("issues", [])
+    if ({item.get("code") for item in issues} != {"TESTED_REF_UNVERIFIABLE"}
+            or handoff.get("protocol_mode") != "r2"
+            or handoff.get("stage") not in {"intake", "recon"}
+            or handoff.get("status") != "running"
+            or handoff.get("recon", {}).get("status") != "missing"
+            or handoff.get("tested_ref", {}).get("value") is not None
+            or any(handoff.get("counts", {}).values())):
+        return None
+    if workspace.parent.resolve() != repo_root.resolve():
+        raise _error("AUTHORITY_INVALID", "initialization requires the workspace's direct target repository")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+    try:
+        top = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo_root), "rev-parse", "--show-toplevel"],
+                             env=env, capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+        commit = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                                env=env, capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+        if Path(top).resolve() != repo_root.resolve() or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+            raise ValueError("unverifiable checkout")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise _error("AUTHORITY_INVALID", "initialization checkout cannot be verified") from exc
+    action = _action("ENTRYPOINT_CHAIN_INCOMPLETE", {"kind": "workspace", "id": "WORKSPACE", "path": None},
+        entrypoint="manual_review", outputs=[{"kind": "recon_result", "path": "recon-result.json"}],
+        facts=[_fact("audit-events.jsonl", handoff["integrity"]["journal_digest"], "authoritative_event_journal")],
+        evidence=["audit-events.jsonl", "stage-status.json"], parameters=[{"name": "artifact", "value": "zhulong-target.yaml"}])
+    return {"schema_version": SCHEMA_VERSION, "generated_from_revision": handoff["generated_from_revision"],
+        "generated_from_event_sequence": handoff["generated_from_event_sequence"], "tested_ref": handoff["tested_ref"],
+        "protocol_mode": handoff["protocol_mode"], "checkout_commit": commit,
+        "handoff_state_sha256": _sha256((workspace / HANDOFF_STATE_FILENAME).read_bytes()) if (workspace / HANDOFF_STATE_FILENAME).is_file() else _sha256(b""),
+        "classification": "blocked_invalid_authority", "actions": [action],
+        "integrity": {key: handoff["integrity"][key] for key in ("journal_digest", "state_digest", "authoritative_digest", "snapshot_consistent")}}
+
+
 def derive_next_actions(workspace: Path, repo_root: Path | None = None) -> dict[str, Any]:
     workspace = workspace.absolute()
     repo_root = (repo_root or workspace.parent).absolute()
     handoff = read_handoff_state(workspace)
+    initial = _initialization_document(workspace, repo_root, handoff)
+    if initial is not None:
+        return initial
     actions = _derive_actions(workspace, handoff)
     raw_handoff = (workspace / HANDOFF_STATE_FILENAME).read_bytes()
     return {
@@ -221,6 +273,9 @@ def derive_next_actions(workspace: Path, repo_root: Path | None = None) -> dict[
 def _stale_document(workspace: Path, repo_root: Path) -> dict[str, Any]:
     current = derive_handoff_state(workspace, repo_root)
     if current.get("integrity", {}).get("overall") != "valid":
+        initial = _initialization_document(workspace, repo_root, current)
+        if initial is not None:
+            return initial
         raise _error("AUTHORITY_INVALID", "authority is invalid; stale handoff cannot be safely repaired")
     raw = (workspace / HANDOFF_STATE_FILENAME).read_bytes() if (workspace / HANDOFF_STATE_FILENAME).is_file() else b""
     action = _action("HANDOFF_STALE", {"kind": "workspace", "id": "WORKSPACE", "path": None}, entrypoint="render_handoff_state", outputs=[{"kind": "handoff_state", "path": HANDOFF_STATE_FILENAME}], facts=[_fact("audit-events.jsonl", current["integrity"]["journal_digest"], "authoritative_event_journal"), _fact("stage-status.json", current["integrity"]["state_digest"], "derived_state_view")], evidence=["audit-events.jsonl", "stage-status.json"])

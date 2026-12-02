@@ -6,6 +6,7 @@
   "type": "object", "additionalProperties": false,
   "required": ["schema_version", "generated_from_revision", "generated_from_event_sequence", "tested_ref", "protocol_mode", "handoff_state_sha256", "classification", "actions", "integrity"],
   "properties": {
+    "checkout_commit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$", "description": "Read-only Git checkout hint for blocked initialization; not a verified tested_ref or reviewed target scope."},
     "schema_version": {"type": "integer", "const": 1},
     "generated_from_revision": {"type": ["integer", "null"], "minimum": 1},
     "generated_from_event_sequence": {"type": ["integer", "null"], "minimum": 1},

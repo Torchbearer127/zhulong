@@ -172,6 +172,7 @@ REQUIRED_FILES = [
     "scripts/prepare_target_repo.sh",
     "scripts/check_docker_gate.sh",
     "scripts/selftest_issue36_source_recon.py",
+    "scripts/selftest_issue39_initial_actions.py",
     "scripts/check_omc_runtime.sh",
     "scripts/check_sandbox_preflight.py",
     "scripts/check_security_tooling.sh",
@@ -375,6 +376,7 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/bootstrap_verification_workspace.sh",
     "scripts/check_docker_gate.sh",
     "scripts/selftest_issue36_source_recon.py",
+    "scripts/selftest_issue39_initial_actions.py",
     "scripts/check_omc_runtime.sh",
     "scripts/check_sandbox_preflight.py",
     "scripts/check_security_tooling.sh",
@@ -15771,6 +15773,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
     exercise_context_planning_contract(skill_root)
     exercise_root_skill_kernel_contract(skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue36_source_recon.py")], skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_issue39_initial_actions.py")], skill_root)
     exercise_recon_result_contract(skill_root)
     exercise_triage_batch_and_stage_finalization(skill_root)
     exercise_finding_contract_validators(skill_root)
@@ -16449,6 +16452,7 @@ def main() -> None:
     exercise_context_planning_contract(plugin_root)
     exercise_root_skill_kernel_contract(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue36_source_recon.py")], plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue39_initial_actions.py")], plugin_root)
     exercise_recon_result_contract(plugin_root)
     exercise_triage_batch_and_stage_finalization(plugin_root)
     exercise_finding_contract_validators(plugin_root)

@@ -15,6 +15,12 @@
 
 ## 审计状态协议 R2
 
+初始 R2 工作区可在下一步索引中获得补齐目标合同和 Recon 的建议，但这不代表未知范围
+已被接受。缺少合同时，索引仍为 `blocked_invalid_authority`；可选的 `checkout_commit`
+只是通过只读 Git 查询核对的检出提交，不是已验证的 `tested_ref`。无效或冲突的权威输入
+仍会被拒绝。已有合法目标合同但尚无 Recon 时，索引会建议准备 `recon-result.json`。
+这些建议不执行步骤，也不推进阶段状态。
+
 启动时调用 `check-docker-gate.sh --advisory`，将 docker 不可用的情况记入审计日志和
 观察事件，不改变阶段状态，也不解除已有阻塞。目标与覆盖校验通过后，纯源码审查可完成
 Recon。不带 `--advisory` 时，检查仍会阻塞当前阶段。动态验证仍须使用 docker；真实验证
