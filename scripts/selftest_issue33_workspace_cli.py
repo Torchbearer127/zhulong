@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import site
 import stat
 import subprocess
 import sys
@@ -62,7 +63,28 @@ def check_modules(root: Path, workspace: Path) -> None:
                 "workspace module drift: " + name)
 
 
-def check_evidence_paths(workspace: Path, env: dict[str, str]) -> None:
+def check_isolated_dependencies(workspace: Path, env: dict[str, str], dependency_paths: list[str], expected_home: Path) -> None:
+    code = "import sys; sys.path.extend(" + repr(dependency_paths) + ")\n" + """
+import importlib.util
+import os
+from pathlib import Path
+assert sys.flags.isolated == 1
+assert sys.dont_write_bytecode
+assert Path.home() == Path(sys.argv[2])
+sys.path.insert(0, sys.argv[1])
+from docx import Document
+from PIL import Image
+import yaml
+import validate_report_bundle
+assert Path(validate_report_bundle.__file__).resolve().parent == Path(sys.argv[1]).resolve()
+assert importlib.util.find_spec('selftest_plugin') is None
+"""
+    run([sys.executable, "-I", "-B", "-c", code, str(workspace / "bin"), str(expected_home)], env)
+    print("isolated imports: installed dependencies available; source selftest module unavailable", flush=True)
+
+
+def check_evidence_paths(workspace: Path, env: dict[str, str], dependency_paths: list[str]) -> None:
+    dependency_setup = "import sys; sys.path.extend(" + repr(dependency_paths) + ")\n"
     bundle = workspace / "confirmed/synthetic-evidence"
     bundle.mkdir(parents=True)
     # Enter the validator CLI's delayed original-input reader, not just --help.
@@ -93,7 +115,7 @@ doc.save(root / 'report.docx')
 original.validate_original_input(root, required=True)
 assert (root / 'attachments/input.txt').read_bytes() == raw
 """
-    run([sys.executable, "-I", "-c", code, str(workspace / "bin"), str(bundle)], env)
+    run([sys.executable, "-I", "-B", "-c", dependency_setup + code, str(workspace / "bin"), str(bundle)], env)
     process = run([sys.executable, str(workspace / "bin/validate-report-bundle.py"),
                    "--bundle-dir", str(bundle), "--require-original-input"], env, expected=1)
     require("ORIGINAL_INPUT_INVALID" not in process.stdout + process.stderr
@@ -109,7 +131,7 @@ assert (root / 'attachments/input.txt').read_bytes() == raw
         "import validate_report_bundle as v; "
         "v.validate_replay_compose_inputs(Path(sys.argv[2]), ['-f', 'compose.yml', 'build', 'wrong-service'], require_standalone=True)"
     )
-    process = run([sys.executable, "-I", "-c", code, str(workspace / "bin"), str(bundle)], env, expected=1)
+    process = run([sys.executable, "-I", "-B", "-c", dependency_setup + code, str(workspace / "bin"), str(bundle)], env, expected=1)
     require("DEPENDENCY_RESOLUTION_INVALID" in process.stdout + process.stderr,
             "validator did not reach its dependency-resolution gate")
     (bundle / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
@@ -118,7 +140,7 @@ assert (root / 'attachments/input.txt').read_bytes() == raw
         "import validate_report_bundle as v; "
         "v.validate_replay_compose_inputs(Path(sys.argv[2]), ['-f', 'compose.yml', 'up', '--build', '-d', 'web'], require_standalone=True)"
     )
-    run([sys.executable, "-I", "-c", code, str(workspace / "bin"), str(bundle)], env)
+    run([sys.executable, "-I", "-B", "-c", dependency_setup + code, str(workspace / "bin"), str(bundle)], env)
     shutil.rmtree(bundle)
     print("generated validator: original-input positive/negative and dependency-resolution delayed imports passed", flush=True)
 
@@ -198,6 +220,10 @@ def main() -> int:
     parser.add_argument("--help-only", action="store_true")
     args = parser.parse_args()
     root = args.plugin_root.resolve()
+    # Preserve only enabled third-party locations, not the caller's PYTHONPATH.
+    dependency_paths = list(dict.fromkeys(
+        path for path in [*site.getsitepackages(), site.getusersitepackages()]
+        if path in sys.path and Path(path).is_dir()))
     with tempfile.TemporaryDirectory(prefix="zhulong-issue33-") as raw:
         scratch = Path(raw)
         tools = scratch / "tools"
@@ -211,7 +237,7 @@ def main() -> int:
         home = scratch / "home"
         home.mkdir()
         env = {**os.environ, "HOME": str(home), "PATH": str(tools) + os.pathsep + os.environ["PATH"],
-               "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "", "GIT_CONFIG_GLOBAL": os.devnull,
+               "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": os.pathsep.join(dependency_paths), "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "0",
                "GIT_CEILING_DIRECTORIES": str(scratch), "ZHULONG_DENIAL_LOG": str(denial_log)}
         workspace = bootstrap(root, scratch / "new-repo", env)
@@ -219,7 +245,8 @@ def main() -> int:
         if args.help_only:
             return 0
         check_modules(root, workspace)
-        check_evidence_paths(workspace, env)
+        check_isolated_dependencies(workspace, env, dependency_paths, home)
+        check_evidence_paths(workspace, env, dependency_paths)
         legacy = bootstrap(args.legacy_root.resolve() if args.legacy_root else root, scratch / "legacy-repo", env)
         if not args.legacy_root:
             # Preserve the pre-fix generated layout even after this selftest is
@@ -231,7 +258,7 @@ def main() -> int:
         refresh(root, legacy, env)
         check_help(legacy, env)
         check_modules(root, legacy)
-        check_evidence_paths(legacy, env)
+        check_evidence_paths(legacy, env, dependency_paths)
         check_finalization(root, scratch, env)
         check_unsafe_targets(root, workspace, env)
         denials = denial_log.read_text().splitlines() if denial_log.exists() else []

@@ -73,6 +73,15 @@ Track source-to-sink flows into:
 - For path handling, check decode, normalize, join, symlink handling, storage backend behavior, and final boundary check.
 - For deserialization, prove attacker control of bytes or structured data and the dangerous loader path.
 
+### Django REST framework Object-Permission Tracing
+
+- Separate the entry check from the object check. DRF runs view-level permission checks before the view body; generic views run object-level permissions when `.get_object()` is called, and `has_object_permission()` is reached only after view-level `has_permission()` passes.
+- Trace the actual detail-object path. A custom view or an override of `get_object()` must call `check_object_permissions(request, obj)` after retrieving the object when the project relies on DRF object permissions; function-based views need an explicit equivalent check. Do not treat a missing framework call as a vulnerability until the project's required authorization and any equivalent trusted control are established.
+- Do not assume detail-path checks protect list actions. Generic list views do not automatically apply object-level permissions to each instance; inspect `get_queryset()` or other project authorization and confirm the returned scope.
+- For create actions, `get_object()` is not called, so `has_object_permission()` is not automatic; inspect serializer or `perform_create()` and any referenced-object or ownership checks.
+- A correctly scoped queryset, equivalent project or service-layer authorization, or an intentionally public resource can be normal behavior. Creating an object or assigning its intended ownership is not by itself unauthorized.
+- Verify the target DRF version and custom overrides or permissions against the actual call path: the 3.16.1 documentation describes framework defaults, not every project's behavior. Keep a missing-call hypothesis candidate or unverified under the existing source-bound and Docker-only gates.
+
 ## Docker-Only Verification Reminders
 
 - Confirm only with a Docker or Docker Compose reproduction and a direct success oracle.
@@ -140,6 +149,7 @@ with `verification_status=confirmed_in_docker`.
 - Django file uploads: https://docs.djangoproject.com/en/stable/topics/http/file-uploads/
 - Django raw SQL queries: https://docs.djangoproject.com/en/stable/topics/db/sql/
 - Django REST framework viewsets: https://www.django-rest-framework.org/api-guide/viewsets/
+- Django REST framework 3.16.1 permissions (object-level permissions, limitations, and custom permissions): https://github.com/encode/django-rest-framework/blob/3.16.1/docs/api-guide/permissions.md
 - FastAPI path operations, dependencies, files, and security: https://fastapi.tiangolo.com/tutorial/path-params/, https://fastapi.tiangolo.com/tutorial/dependencies/, https://fastapi.tiangolo.com/tutorial/request-files/, https://fastapi.tiangolo.com/tutorial/security/
 - Starlette routing, middleware, and requests: https://www.starlette.io/routing/, https://www.starlette.io/middleware/, https://www.starlette.io/requests/
 - Python `pickle`, `subprocess`, `pathlib`, and `urllib.request`: https://docs.python.org/3/library/pickle.html, https://docs.python.org/3/library/subprocess.html, https://docs.python.org/3/library/pathlib.html, https://docs.python.org/3/library/urllib.request.html
