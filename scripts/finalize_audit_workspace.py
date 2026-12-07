@@ -489,9 +489,13 @@ def runtime_hygiene_summary_line(workspace: Path, *, language: str) -> str:
     status = load_json(workspace / "runtime/runtime-hygiene-status.json")
     if not status:
         if language == "en-US":
-            return "- OMC runtime hygiene: `not_recorded`; run `bin/check_omc_runtime.sh --json` before `/team` or `/ultrawork`.\n"
-        return "- OMC runtime hygiene：`not_recorded`；使用 `/team` 或 `/ultrawork` 前运行 `bin/check_omc_runtime.sh --json`。\n"
+            return "- OMC runtime hygiene: `not_recorded`; no OMC runtime review is recorded.\n"
+        return "- OMC 运行时复核：`not_recorded`；尚无记录。\n"
 
+    recorded_note = (
+        "Recorded OMC review only; current-host applicability and freshness are not established."
+        if language == "en-US" else "仅为已有 OMC 复核记录；未核对当前宿主适用性或时效。"
+    )
     mode = str(status.get("recommended_mode") or "unknown")
     clean = bool(status.get("clean"))
     unresolved = status.get("unresolved_review_only")
@@ -504,17 +508,17 @@ def runtime_hygiene_summary_line(workspace: Path, *, language: str) -> str:
             return (
                 f"- OMC runtime hygiene: `{mode}`; attention needed before `/team` or `/ultrawork`; "
                 f"unresolved review-only: `{unresolved_count}`; teammate PID cleanup is manual outside Zhulong; "
-                f"resume: {resume_step or '_none_'}\n"
+                f"resume: {resume_step or '_none_'}. {recorded_note}\n"
             )
-        return f"- OMC runtime hygiene: `{mode}`; clean: `{str(clean).lower()}`.\n"
+        return f"- OMC runtime hygiene: `{mode}`; clean: `{str(clean).lower()}`. {recorded_note}\n"
 
     if attention_needed:
         return (
             f"- OMC runtime hygiene：`{mode}`；使用 `/team` 或 `/ultrawork` 前需要处理；"
             f"unresolved review-only：`{unresolved_count}`；teammate PID 只能由操作员在 Zhulong 外手动处理；"
-            f"resume：{resume_step or '_none_'}\n"
+            f"resume：{resume_step or '_none_'}。{recorded_note}\n"
         )
-    return f"- OMC runtime hygiene：`{mode}`；clean：`{str(clean).lower()}`。\n"
+    return f"- OMC runtime hygiene：`{mode}`；clean：`{str(clean).lower()}`。{recorded_note}\n"
 
 
 def workspace_summary_content(

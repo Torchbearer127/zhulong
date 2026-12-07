@@ -20,6 +20,8 @@ Options:
   --workspace-name NAME       Optional explicit audit workspace name
   --output-language LANG      zh-CN or en-US
   --summary-language LANG     zh-CN or en-US
+  --host HOST                 claude-code, codex, dsh, or generic (default: ZHULONG_HOST or generic).
+                              Unknown values use generic; only claude-code checks OMC.
   --ref REF                   Branch or tag for remote clone
   --force                     Recreate conflicting clone/workspace files when safe
   --skip-plan                 Skip toolchain planning
@@ -45,6 +47,7 @@ SKIP_PLAN="0"
 JSON_OUTPUT="0"
 VERBOSE="0"
 PROMPT_RUNTIME_PID_REVIEW="0"
+HOST="${ZHULONG_HOST:-generic}"
 docker_gate_status="unknown"
 docker_gate_audit_log=""
 docker_gate_message=""
@@ -110,6 +113,7 @@ print(",".join(data.get("suspect_teammate_pids", [])))
 print(",".join(data.get("ignored_current_session_teammate_pids", [])))
 print(",".join(data.get("stale_swarm_sockets", [])))
 print(",".join(data.get("live_swarm_sockets", [])))
+print(data.get("resume_step", ""))
 PY
 )"
 
@@ -121,6 +125,7 @@ PY
   ignored_current_session_pids="$(printf '%s\n' "$parsed" | sed -n '6p')"
   stale_sockets="$(printf '%s\n' "$parsed" | sed -n '7p')"
   live_sockets="$(printf '%s\n' "$parsed" | sed -n '8p')"
+  runtime_resume_step="$(printf '%s\n' "$parsed" | sed -n '9p')"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -147,6 +152,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --summary-language)
       SUMMARY_LANGUAGE="${2:-}"
+      shift 2
+      ;;
+    --host)
+      if [[ $# -lt 2 || "$2" == -* ]]; then
+        echo "Missing value for --host." >&2
+        exit 1
+      fi
+      HOST="$2"
       shift 2
       ;;
     --ref)
@@ -184,6 +197,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Host selection affects startup advice only, never audit or Docker authority.
+case "$HOST" in
+  claude-code|codex|dsh|generic) ;;
+  *) HOST="generic" ;;
+esac
 
 if [[ -z "$SOURCE" && -z "$REPO_ROOT" ]]; then
   echo "Either --source or --repo-root is required." >&2
@@ -275,8 +294,30 @@ if [[ -z "$docker_gate_status" ]]; then
   docker_gate_status="unknown"
 fi
 
-runtime_json="$(bash "$WORKSPACE_DIR/bin/check_omc_runtime.sh" --workspace-dir "$WORKSPACE_DIR" --json)"
-parse_runtime_json "$runtime_json"
+runtime_mode="not_applicable"
+runtime_reason="Host-specific runtime review is not applicable"
+teams_enabled="0"
+orphan_pids=""
+suspect_pids=""
+ignored_current_session_pids=""
+stale_sockets=""
+live_sockets=""
+case "$HOST" in
+  claude-code)
+    runtime_json="$(bash "$WORKSPACE_DIR/bin/check_omc_runtime.sh" --workspace-dir "$WORKSPACE_DIR" --json)"
+    parse_runtime_json "$runtime_json"
+    runtime_resume_step="Claude Code: $runtime_resume_step"
+    ;;
+  codex)
+    runtime_resume_step="Codex: continue with the Zhulong skill and the workspace handoff. Use native delegation only when authorized."
+    ;;
+  dsh)
+    runtime_resume_step="DeepSeek Harness: continue with the shared Zhulong skill and the workspace handoff; full end-to-end validation remains incomplete."
+    ;;
+  generic)
+    runtime_resume_step="Continue with the current agent, the shared Zhulong skill, and the workspace handoff."
+    ;;
+esac
 
 cleanup_performed="0"
 
@@ -304,11 +345,13 @@ if [[ "$JSON_OUTPUT" == "1" ]]; then
     "$docker_gate_audit_log" \
     "$docker_gate_message" \
     "$tooling_output" \
-    "$plan_output"
+    "$plan_output" \
+    "$HOST" \
+    "$runtime_resume_step"
 import json
 import sys
 
-repo_root, workspace_dir, runtime_mode, runtime_reason, teams_enabled, cleanup_performed, orphan_pids, suspect_pids, ignored_current_session_pids, stale_sockets, live_sockets, docker_gate_status, docker_gate_audit_log, docker_gate_message, tooling_output, plan_output = sys.argv[1:17]
+repo_root, workspace_dir, runtime_mode, runtime_reason, teams_enabled, cleanup_performed, orphan_pids, suspect_pids, ignored_current_session_pids, stale_sockets, live_sockets, docker_gate_status, docker_gate_audit_log, docker_gate_message, tooling_output, plan_output, host, runtime_resume_step = sys.argv[1:19]
 
 print(json.dumps({
     "repo_root": repo_root,
@@ -319,8 +362,10 @@ print(json.dumps({
         "message": docker_gate_message,
     },
     "runtime": {
+        "host": host,
         "mode": runtime_mode,
         "reason": runtime_reason,
+        "resume_step": runtime_resume_step,
         "teams_enabled": teams_enabled == "1",
         "cleanup_performed": cleanup_performed == "1",
         "orphan_teammate_pids": [x for x in orphan_pids.split(",") if x],
@@ -345,10 +390,17 @@ Workspace:
   $WORKSPACE_DIR
 
 Runtime status:
+  host=$HOST
   mode=$runtime_mode
   reason=$runtime_reason
-  teams_enabled=$teams_enabled
+  resume_step=$runtime_resume_step
   cleanup_performed=$cleanup_performed
+EOF
+
+if [[ "$HOST" == "claude-code" ]]; then
+  printf '  teams_enabled=%s\n' "$teams_enabled"
+fi
+cat <<EOF
 Docker gate:
   status=$docker_gate_status
 EOF

@@ -7932,6 +7932,58 @@ def exercise_verifier_fresh_execution(plugin_root: Path) -> None:
             raise SystemExit("FAILED: run binding leaked a host path or an unbound PoC reference")
 
         binding_doc = json.loads(binding_raw.decode("utf-8"))
+        from validate_verifier_verdict import describe_verdict_origin
+        origin = describe_verdict_origin(workspace, candidate_path, out_path, verdict)
+        if origin["run_material"]["status"] != "consistent" or origin["reviewer_identity"] != "unknown":
+            raise SystemExit(f"FAILED: production fresh verdict source-material check: {origin}")
+        cli_origin = json.loads(run_capture([
+            sys.executable, str(verdict_validator), "--candidate", str(candidate_path),
+            "--workspace-dir", str(workspace), "--json", str(out_path),
+        ], plugin_root))["origin"]
+        if cli_origin != origin:
+            raise SystemExit("FAILED: production verdict CLI source-material diagnostics drifted")
+        tampered_binding = dict(binding_doc, candidate_sha256="sha256:" + "0" * 64)
+        binding_path.write_text(json.dumps(tampered_binding), encoding="utf-8")
+        try:
+            tampered_origin = describe_verdict_origin(workspace, candidate_path, out_path, verdict)
+            if tampered_origin["run_material"]["status"] != "inconsistent":
+                raise SystemExit("FAILED: mismatched fresh-run binding was reported consistent")
+        finally:
+            binding_path.write_bytes(binding_raw)
+        for label, path_value, mutate, digest_field in (
+            ("source-ref-scalar", input_copy_path, lambda doc: doc.update(source_refs=[None]), "execution_input_sha256"),
+            ("manifest-path-list", workspace / binding_doc["source_snapshot"]["manifest_path"],
+             lambda doc: doc["files"][0].update(path=[]), "manifest_sha256"),
+            ("wrapper-scalar", workspace / "evidence" / binding_doc["case_id"] / "verification-result.json", None, None),
+        ):
+            saved = path_value.read_bytes()
+            changed_binding = json.loads(binding_raw)
+            changed_doc = json.loads(saved)
+            if mutate:
+                mutate(changed_doc)
+            else:
+                changed_doc = 17
+            changed_raw = json.dumps(changed_doc).encode()
+            changed_digest = "sha256:" + hashlib.sha256(changed_raw).hexdigest()
+            original_input = workspace / binding_doc["execution_input_path"]
+            original_input_raw = original_input.read_bytes()
+            if label == "source-ref-scalar":
+                changed_binding[digest_field] = changed_digest
+                original_input.write_bytes(changed_raw)
+            elif label == "manifest-path-list":
+                changed_binding["source_snapshot"][digest_field] = changed_digest
+            else:
+                changed_binding["output_digests"][path_value.relative_to(workspace).as_posix()] = changed_digest
+            path_value.write_bytes(changed_raw)
+            binding_path.write_text(json.dumps(changed_binding), encoding="utf-8")
+            try:
+                malformed_origin = describe_verdict_origin(workspace, candidate_path, out_path, verdict)
+                if malformed_origin["run_material"]["status"] != "inconsistent" or not malformed_origin["run_material"]["issues"]:
+                    raise SystemExit(f"FAILED: {label} did not produce stable inconsistent diagnostics")
+            finally:
+                path_value.write_bytes(saved)
+                original_input.write_bytes(original_input_raw)
+                binding_path.write_bytes(binding_raw)
         source_snapshot = binding_doc.get("source_snapshot")
         if not isinstance(source_snapshot, dict) or "files" in source_snapshot:
             raise SystemExit("FAILED: run binding duplicated the source manifest file list")
@@ -15786,6 +15838,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
     for case in ("test_default_json_advice", "test_local_entrypoints", "test_failure_diagnostics"):
         run([sys.executable, str(skill_root / "scripts/selftest_issue37_startup_output.py"), f"StartupOutput.{case}"], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue39_initial_actions.py")], skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_issue48_host_startup.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_issue41_target_search_scope.py")], skill_root)
     exercise_recon_result_contract(skill_root)
     exercise_triage_batch_and_stage_finalization(skill_root)
@@ -16468,10 +16521,12 @@ def main() -> None:
     for case in ("test_default_json_advice", "test_local_entrypoints", "test_failure_diagnostics"):
         run([sys.executable, str(plugin_root / "scripts/selftest_issue37_startup_output.py"), f"StartupOutput.{case}"], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue39_initial_actions.py")], plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue48_host_startup.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue41_target_search_scope.py")], plugin_root)
     exercise_recon_result_contract(plugin_root)
     exercise_triage_batch_and_stage_finalization(plugin_root)
     exercise_finding_contract_validators(plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue43_verdict_origin.py")], plugin_root)
     exercise_candidate_identity_dedup(plugin_root)
     exercise_bundle_contract_validator(plugin_root)
     exercise_build_confirmed_bundle_wrapper(plugin_root)

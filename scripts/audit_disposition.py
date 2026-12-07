@@ -25,6 +25,7 @@ from validate_candidate import (
 from validate_verifier_verdict import (
     ValidationError as VerdictValidationError,
     cross_check_candidate,
+    describe_verdict_origin,
     load_verdict,
     validate_verdict,
 )
@@ -1231,6 +1232,10 @@ def validate_disposition_ledger(
         "ok": not errors,
         "errors": errors,
         "warnings": warnings,
+        "verifier_origins": {
+            candidate_id: describe_verdict_origin(workspace, checked["candidate_path"], checked["verdict_path"], checked["verdict"])
+            for candidate_id, checked in sorted(validated_candidate_records.items()) if checked.get("verdict") is not None
+        },
         "summary": {
             "item_count": len(items),
             "state_counts": {key: value for key, value in sorted(state_counts.items()) if value},
@@ -1708,6 +1713,8 @@ def main() -> int:
     elif validation.get("ok"):
         summary = validation.get("summary") or {}
         print(f"AUDIT DISPOSITION OK: items={summary.get('item_count', 0)} unresolved={summary.get('unresolved_count', 0)}")
+        for candidate_id, origin in validation.get("verifier_origins", {}).items():
+            print(f"- {candidate_id}: source_material={origin['run_material']['status']} reviewer_identity=unknown derived_only=true")
     else:
         print("AUDIT DISPOSITION FAILED:")
         for error in validation.get("errors", []):

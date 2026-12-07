@@ -59,6 +59,7 @@ class StartupOutput(unittest.TestCase):
     def test_default_json_advice(self):
         name = "security-research-output"
         start = self.entry("asr_start.sh", "--repo-root", name)
+        start += ["--host", "claude-code"]
         self.env["ZHULONG_OMC_MOCK_TEAMMATE_RECORDS"] = "12349|claude --teammate-mode tmux audit"
         self.env["ZHULONG_OMC_MOCK_CURRENT_SESSION_TEAMMATE_PIDS"] = "12349"
         plain = self.run_command(start)

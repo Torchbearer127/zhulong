@@ -379,9 +379,10 @@ def runtime_hygiene_lines(workspace: Path) -> list[str]:
     data = read_json(path)
     if not data:
         lines.append("- Runtime hygiene: `not_recorded`")
-        lines.append("- Resume step: run `bin/check_omc_runtime.sh --json` before using `/team` or `/ultrawork`.")
+        lines.append("- No OMC runtime review is recorded.")
         return lines
 
+    lines.append("- Recorded OMC review only; current-host applicability and freshness are not established.")
     mode = str(data.get("recommended_mode") or "unknown")
     clean = data.get("clean")
     teams_enabled = data.get("teams_enabled")

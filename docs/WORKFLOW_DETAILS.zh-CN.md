@@ -217,6 +217,24 @@ skill 约束。详见 [`context-planning-r1.md`](runner-contracts/context-planni
 
 ## 运行时残留与清理机制
 
+启动时可用 `--host claude-code|codex|dsh|generic` 选择宿主。命令行选项优先于显式
+环境配置 `ZHULONG_HOST`；未指定或值未知时使用 `generic`。启动器不根据路径、模型名或
+Claude 专属环境变量猜测宿主。只有 `claude-code` 会运行只读 OMC 复核，并写入
+`omc_runtime_checked` 观察事件。Codex、DeepSeek Harness 和通用宿主分别使用适用的
+续接提示，返回 `runtime.mode=not_applicable`，不写入 OMC 观察事件或状态。刷新旧工作区时，
+已有 OMC 状态产物会保留，不能视为本次宿主检查结果。JSON 摘要保留原有顶层字段，新增
+`runtime.host` 和 `runtime.resume_step`。
+非 Claude 宿主下，`runtime.teams_enabled=false` 和空 PID/socket 列表只表示不适用，
+不能当作实际检查结果。Claude Code 用户若需 OMC 复核，应显式传入 `--host claude-code`
+或设置 `ZHULONG_HOST=claude-code`；默认按 `generic` 启动，不运行 OMC 复核。
+交接摘要和最终摘要在没有 OMC 复核记录时不提供 Claude 专属命令；已有记录保留详细内容，
+并注明尚未核对当前宿主适用性或时效。
+
+宿主选择和 `not_applicable` 仅提供提示，不改变 docker 门禁、审计阶段转换、执行权限或
+漏洞确认要求。DeepSeek Harness 仍只完成了
+[`DSH_SKILL_ADAPTATION.zh-CN.md`](DSH_SKILL_ADAPTATION.zh-CN.md) 所述的有限共享
+skill 验证；完整正向端到端流程尚未完成。
+
 烛龙会把 docker 残留资源和 OMC/PID 运行时残留分开处理。二者都会出现在工作区产物和交接摘要中，但安全策略不同：
 
 | 类型 | 记录位置 | 默认行为 | 用户或 Agent 可做什么 |
@@ -914,6 +932,28 @@ Candidate R2 运行、普通 `runtime.type=docker` 目标和 `log_pattern`，不
 不传该参数时，仍按原规则相对目标配置文件所在目录解析 `target.repo_root`。建议使用规范化的绝对路径；相对路径按
 调用时的工作目录解析，含 `..` 或符号链接组件的路径会被拒绝。失败运行的证据和事件账本会保留。完整约束和恢复限制见
 [独立核验器 R1 契约](runner-contracts/independent-verifier-r1.md)。
+
+核对正式结论的来源材料，可运行
+`python3 scripts/validate_verifier_verdict.py --candidate <candidate> --workspace-dir <workspace> --json <verdict>`。
+只读派生结果 `origin` 分别列出文档声明的 `evidence_level`、结论和核验状态，以及
+`run_material` 和 `reviewer_identity`。处置验证在 `verifier_origins` 中提供相同诊断；
+不会把诊断写入处置台账，也不改变确认、晋级或终态规则。
+
+`run_material.status=consistent` 表示引用的本地运行绑定与候选、目标、保存的执行输入、PoC、
+源码清单所列文件和输出摘要一致，命令、案例和回执的关联一致，事件账本通过现有验证，且序号和前缀引用一致。
+读取有大小限制，并拒绝不安全路径和文件类型。这仅核对本地工件一致性，无法认证写入进程、
+实际 docker 执行或复核者身份；也不会重新执行成功判据，或独立判断入口可达性和影响。
+`checks` 列出上述核查范围；不会重新校验快照权限、未列入清单的额外快照文件或生产写入器的完整执行安全策略。
+发现首个不一致项后即停止核查；该列表不表示每项已经执行或通过。
+通过既有结论文档校验后才会生成来源诊断。此时，声明的绑定缺失、不安全或错配，
+结果为 `inconsistent` 并列出诊断码；
+没有绑定的历史文档为 `unknown`，仍按原有验证规则读取。自填的来源标签不能证明存在运行。
+
+`review_basis.input_review_metadata` 用路径和 SHA-256 指向保存的执行输入。
+可选 `--review-record <workspace-relative-path>` 会单独以路径和 SHA-256 添加已有记录的
+`operator_supplied_reference`。该引用不能证明记录确实审阅过当前结论。
+两种引用都无法认证人类身份或独立复核者，`reviewer_identity` 保持 `unknown`，不会输出记录正文。
+未提供 `--workspace-dir` 时，运行来源保持 `unknown`。
 
 验证封装脚本会在创建证据、读取权威状态、调用 Docker 或执行 PoC 前校验案例 ID 和证据目录。
 案例 ID 必须以 ASCII 字母或数字开头，只能包含 ASCII 字母、数字、`.`、`_`、`-`；点组件、分隔符、

@@ -283,6 +283,30 @@ evidence.
 
 ## Runtime Residue And Cleanup
 
+Startup accepts `--host claude-code|codex|dsh|generic`. The option takes precedence
+over the explicit `ZHULONG_HOST` environment setting; the default and unknown
+values resolve to `generic`. No host is inferred from paths, model names, or
+Claude-only environment variables. Only `claude-code` runs the read-only OMC
+review and writes `omc_runtime_checked` observations. Codex, DeepSeek Harness,
+and generic startup use their respective continuation advice, with
+`runtime.mode=not_applicable` and no OMC observation or status write. Existing
+OMC status artifacts are preserved when refreshing an older workspace; they are
+not a new host check. The JSON summary retains its top-level fields and adds
+`runtime.host` and `runtime.resume_step`.
+For non-Claude hosts, `runtime.teams_enabled=false` and empty PID/socket lists
+are not-applicable placeholders, not observations. Claude Code users who need
+OMC review must explicitly pass `--host claude-code` or set
+`ZHULONG_HOST=claude-code`; the default `generic` startup does not run it.
+Derived handoff and final summaries give no Claude-specific command when no OMC
+review is recorded. Existing reviews retain their details and identify their
+current-host applicability and freshness as unchecked.
+
+Host selection and `not_applicable` are advisory only: they do not change Docker
+gates, audit transitions, execution permissions, or confirmation requirements.
+DeepSeek Harness still has only the limited shared-skill validation described in
+[`DSH_SKILL_ADAPTATION.md`](DSH_SKILL_ADAPTATION.md); its full positive
+end-to-end workflow remains incomplete.
+
 Zhulong separates Docker residue from OMC/PID runtime residue. Both are surfaced
 in workspace artifacts and handoff summaries, but they use different safety
 policies:
@@ -1185,6 +1209,37 @@ the invocation CWD, and `..` or symlink components reject. Journal events and
 failed-run evidence are retained. See the
 [Independent Verifier R1 contract](runner-contracts/independent-verifier-r1.md)
 for the full contract and recovery limits.
+
+To inspect verdict source material, run
+`python3 scripts/validate_verifier_verdict.py --candidate <candidate> --workspace-dir <workspace> --json <verdict>`.
+The derived-only `origin` separates the declared `evidence_level`, verdict and
+verification status from `run_material` and `reviewer_identity`. Disposition
+validation exposes the same diagnostics in `verifier_origins`; it does not
+persist them in the ledger or change confirmation, promotion or terminal rules.
+
+`run_material.status=consistent` means the referenced local run binding has
+matching candidate, target, preserved input, PoC, source-manifest file and output
+digests, command/case/receipt associations, and validated journal sequence and
+prefix references. Reads are bounded and reject unsafe paths and file types.
+This checks local artifact consistency only; it does not authenticate the writer
+process, actual Docker execution, or reviewer identity. It does not rerun the
+oracle or independently judge entrypoint reachability and impact.
+The `checks` list names this scope; snapshot modes, extra unlisted snapshot files
+and the producer's full execution safety policy are not revalidated here. Checks
+stop at the first inconsistency; the list is not a per-check execution or pass receipt.
+Source diagnostics are produced only after the existing verdict validation passes.
+For those documents, a declared missing, unsafe or mismatched binding yields
+`inconsistent` and diagnostic codes;
+historical documents with no binding yield `unknown` and remain readable under
+the existing validation rules. Self-written source labels do not establish a run.
+
+`review_basis.input_review_metadata` references the preserved execution input by
+path and SHA-256. Optional `--review-record <workspace-relative-path>` separately
+adds an `operator_supplied_reference` to an existing record, also by path and
+SHA-256 only. This reference does not establish that the record reviewed this
+verdict. Neither reference authenticates a human or independent reviewer;
+`reviewer_identity` remains `unknown`. No record content is printed. Without
+`--workspace-dir`, run provenance remains `unknown`.
 
 The verification wrapper validates the case identifier and evidence directory
 before it creates evidence, reads authority, invokes Docker, or runs a PoC. Case

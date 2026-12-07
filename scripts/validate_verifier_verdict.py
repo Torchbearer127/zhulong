@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from audit_text_safety import tested_ref_value_kind
@@ -331,9 +332,171 @@ def cross_check_candidate(candidate_path: Path, verdict_doc: dict[str, Any]) -> 
         fail("candidate cross-check failed: legacy R1 candidate must not claim an R2 candidate_binding")
 
 
+def describe_verdict_origin(
+    workspace: Path | None,
+    candidate_path: Path | None,
+    verdict_path: Path,
+    verdict_doc: dict[str, Any],
+    *,
+    review_record: str = "",
+) -> dict[str, Any]:
+    """Describe local artifact associations, never execution or reviewer identity."""
+    result: dict[str, Any] = {
+        "derived_only": True,
+        "evidence_level": verdict_doc.get("evidence_level") or "unknown",
+        "verdict": verdict_doc.get("verdict"),
+        "verification_status": verdict_doc.get("verification_status"),
+        "run_material": {
+            "status": "unknown", "issues": [], "checked_artifacts": [],
+            "checks": ["artifact_sha256", "candidate_target_input_references", "manifest_listed_file_sha256",
+                       "command_case_receipt_associations", "validated_journal_prefix_and_sequences"],
+        },
+        "review_basis": {},
+        "reviewer_identity": "unknown",
+    }
+    run = result["run_material"]
+    if workspace is None:
+        run["issues"].append("WORKSPACE_NOT_SUPPLIED")
+        return result
+    from evidence_io import SafeEvidenceError, safe_read_bytes
+
+    root = workspace.absolute()
+    total = 0
+    no_digest = object()
+
+    def require(condition: bool, code: str) -> None:
+        if not condition:
+            raise ValueError(code)
+
+    def read(value: Any, digest: Any = no_digest) -> tuple[bytes, str]:
+        nonlocal total
+        require(isinstance(value, str) and bool(value), "UNSAFE_MATERIAL_PATH")
+        path = PurePosixPath(value)
+        require(not path.is_absolute() and "\\" not in value and path.as_posix() == value
+                and all(part not in {".", ".."} for part in path.parts), "UNSAFE_MATERIAL_PATH")
+        # Paths are emitted only after portability checks and safe file reads.
+        try:
+            check_path_text(value, "material")
+            scan_security_text(value, "material")
+        except CandidateValidationError:
+            raise ValueError("UNSAFE_MATERIAL_PATH") from None
+        raw = safe_read_bytes(root, root / path, max_bytes=16 * 1024 * 1024)
+        total += len(raw)
+        require(total <= 256 * 1024 * 1024, "MATERIAL_LIMIT_EXCEEDED")
+        sha = "sha256:" + hashlib.sha256(raw).hexdigest()
+        require(digest is no_digest or digest == sha, "MATERIAL_DIGEST_MISMATCH")
+        run["checked_artifacts"].append({"path": value, "sha256": sha})
+        return raw, sha
+
+    def document(value: Any, digest: Any = no_digest) -> dict[str, Any]:
+        raw, _ = read(value, digest)
+        doc = json.loads(raw)
+        require(isinstance(doc, dict), "MATERIAL_SHAPE_INVALID")
+        return doc
+
+    if review_record:
+        try:
+            _, digest = read(review_record)
+            result["review_basis"]["operator_supplied_reference"] = {"path": review_record, "sha256": digest}
+        except (ValueError, OSError, SafeEvidenceError):
+            result["review_basis"]["operator_supplied_reference"] = {"issue": "REVIEW_REFERENCE_UNAVAILABLE"}
+    artifacts = verdict_doc.get("artifacts", [])
+    bindings = [item for item in artifacts if isinstance(item, str) and PurePosixPath(item).name == "run-binding.json"]
+    if not bindings:
+        run["issues"].append("RUN_BINDING_NOT_DECLARED")
+        return result
+    run["status"] = "inconsistent"
+    try:
+        require(len(bindings) == 1, "RUN_BINDING_AMBIGUOUS")
+        binding = document(bindings[0])
+        run_id, case_id = binding.get("run_id"), binding.get("case_id")
+        require(isinstance(run_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id) is not None
+                and isinstance(case_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", case_id) is not None,
+                "RUN_BINDING_ID_INVALID")
+        prefix = f"verifier/{verdict_doc['candidate_id']}/runs/{run_id}"
+        require(binding.get("schema_version") == 1 and type(binding.get("schema_version")) is int
+                and bindings[0] == f"{prefix}/run-binding.json"
+                and verdict_path.absolute() == root / f"verifier/{verdict_doc['candidate_id']}/verifier-verdict.json",
+                "RUN_BINDING_LOCATION_MISMATCH")
+        require(candidate_path is not None and candidate_path.absolute() == root / binding["candidate_path"],
+                "RUN_CANDIDATE_MISMATCH")
+        candidate = document(binding["candidate_path"], binding["candidate_sha256"])
+        require(candidate.get("candidate_id") == verdict_doc["candidate_id"]
+                and candidate.get("target_ref") == verdict_doc["target_ref"], "RUN_CANDIDATE_MISMATCH")
+        require(binding["target_config_path"] == verdict_doc["target_ref"]["target_config"], "RUN_TARGET_MISMATCH")
+        read(binding["target_config_path"], binding["target_config_sha256"])
+        execution = document(binding["execution_input_path"], binding["execution_input_sha256"])
+        document(f"{prefix}/inputs/execution-input.json", binding["execution_input_sha256"])
+        for name, key in (("candidate.json", "candidate_sha256"), ("target-config.raw", "target_config_sha256"), ("poc.py", "poc_sha256")):
+            read(f"{prefix}/inputs/{name}", binding[key])
+        for key in ("candidate_sha256", "target_config_sha256", "poc_sha256", "tested_commit"):
+            require(execution.get(key) == binding[key], "RUN_INPUT_MISMATCH")
+        require(binding["tested_commit"] == verdict_doc["target_ref"]["tested_ref"], "RUN_TARGET_MISMATCH")
+        read(f"poc/{run_id}/poc/reproduce.py", binding["poc_sha256"])
+        snapshot = binding["source_snapshot"]
+        require(snapshot["path"] == f"poc/{run_id}/source" and snapshot["manifest_path"] == f"{prefix}/source-manifest.json",
+                "RUN_SNAPSHOT_MISMATCH")
+        manifest = document(snapshot["manifest_path"], snapshot["manifest_sha256"])
+        require(manifest.get("tested_commit") == binding["tested_commit"] and isinstance(manifest.get("files"), list)
+                and 0 < len(manifest["files"]) <= 10000, "RUN_SNAPSHOT_MISMATCH")
+        source_digests = {}
+        for item in manifest["files"]:
+            require(isinstance(item, dict) and item["path"] not in source_digests, "RUN_SNAPSHOT_MISMATCH")
+            read(f"{snapshot['path']}/{item['path']}", item["sha256"])
+            source_digests[item["path"]] = item["sha256"]
+        require(isinstance(execution.get("source_refs"), list) and bool(execution["source_refs"])
+                and all(ref.get("sha256") == source_digests.get(ref.get("path")) for ref in execution["source_refs"]),
+                "RUN_REVIEW_BASIS_MISMATCH")
+        require(isinstance(execution.get("review"), dict), "RUN_REVIEW_BASIS_MISMATCH")
+        result["review_basis"]["input_review_metadata"] = {
+            "path": f"{prefix}/inputs/execution-input.json", "sha256": binding["execution_input_sha256"],
+        }
+        outputs = binding["output_digests"]
+        expected = {f"evidence/{case_id}/{name}" for name in ("verification-result.json", "command.json", "stdout.log", "stderr.log")}
+        require(isinstance(outputs, dict) and expected < set(outputs) and len(outputs) == 5
+                and set(outputs) <= set(artifacts), "RUN_OUTPUT_SET_MISMATCH")
+        output_docs = {path: read(path, digest)[0] for path, digest in outputs.items()}
+        wrapper = json.loads(output_docs[f"evidence/{case_id}/verification-result.json"])
+        command = json.loads(output_docs[f"evidence/{case_id}/command.json"])
+        receipt_path = next(iter(set(outputs) - expected))
+        receipt = json.loads(output_docs[receipt_path])
+        require(wrapper.get("case_id") == case_id and receipt.get("case_id") == case_id
+                and isinstance(command, list) and bool(binding["container_argv"])
+                and wrapper.get("command") == command
+                and command[-len(binding["container_argv"]):] == binding["container_argv"]
+                and json.loads(verdict_doc["commands"][0]["command"]) == binding["container_argv"]
+                and wrapper.get("docker_case_lifecycle", {}).get("receipt_sha256") == outputs[receipt_path].removeprefix("sha256:"),
+                "RUN_OUTPUT_ASSOCIATION_MISMATCH")
+        from audit_state_io import AuditStateError, read_workspace_snapshot
+        try:
+            journal = read_workspace_snapshot(root, mode_policy="r2").journal
+        except AuditStateError:
+            raise ValueError("RUN_JOURNAL_UNAVAILABLE") from None
+        link = binding["journal"]
+        revision = link["baseline_revision"]
+        require(type(revision) is int and revision >= 1 and link["start_seq"] == revision + 1
+                and link["completion_seq"] == revision + 2, "RUN_JOURNAL_MISMATCH")
+        baseline = b"".join(journal.raw_bytes.splitlines(keepends=True)[:revision])
+        digest = "sha256:" + hashlib.sha256(baseline).hexdigest()
+        require(link["baseline_sha256"] == digest == link["validated_prefix_sha256"], "RUN_JOURNAL_MISMATCH")
+        for seq, event_name, material in ((revision + 1, "verification_case_started", "command.json"),
+                                           (revision + 2, "verification_case_completed", "verification-result.json")):
+            event = journal.events[seq - 1]
+            require(event.get("seq") == seq and event.get("event_name") == event_name
+                    and f"verification:{case_id}" in event.get("subjects", [])
+                    and f"evidence/{case_id}/{material}" in event.get("evidence_refs", []), "RUN_JOURNAL_MISMATCH")
+        run["status"] = "consistent"
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, OSError, SafeEvidenceError) as exc:
+        run["issues"].append(str(exc) if isinstance(exc, ValueError) and re.fullmatch(r"[A-Z_]+", str(exc)) else "RUN_MATERIAL_UNAVAILABLE")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate a Zhulong verifier-verdict.json file.")
     parser.add_argument("--candidate", help="Optional candidate.json path for candidate_id and target_ref cross-check")
+    parser.add_argument("--workspace-dir", help="Workspace root for read-only local source-material checks")
+    parser.add_argument("--review-record", default="", help="Explicit workspace-relative operator-supplied record reference")
+    parser.add_argument("--json", action="store_true", help="Include derived-only source-material diagnostics as JSON")
     parser.add_argument("verdict", help="Path to verifier-verdict.json")
     args = parser.parse_args()
 
@@ -346,7 +509,14 @@ def main() -> None:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(1)
 
-    print(f"OK: verifier-verdict valid; candidate_id={result['candidate_id']} verdict={result['verdict']}")
+    origin = describe_verdict_origin(Path(args.workspace_dir) if args.workspace_dir else None,
+                                    Path(args.candidate) if args.candidate else None, Path(args.verdict), verdict_doc,
+                                    review_record=args.review_record)
+    if args.json:
+        print(json.dumps({"ok": True, **result, "origin": origin}, indent=2, sort_keys=True))
+    else:
+        print(f"OK: verifier-verdict valid; candidate_id={result['candidate_id']} verdict={result['verdict']}")
+        print(f"Source material: {origin['run_material']['status']}; reviewer_identity=unknown; derived_only=true")
 
 
 if __name__ == "__main__":
