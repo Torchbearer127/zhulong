@@ -121,7 +121,10 @@ if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
 current = workspace
 for part in path.relative_to(workspace).parts[:-1]:
     current = current / part
-    info = os.lstat(current)
+    try:
+        info = os.lstat(current)
+    except FileNotFoundError:
+        raise SystemExit(0)
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         raise SystemExit("workspace output parent must be a real directory")
 try:
@@ -170,6 +173,7 @@ copy_helper_if_present() {
   fi
 }
 
+validate_existing_file_target "$WORKSPACE_DIR/assets/schemas/audit-timeline.schema.json"
 copy_helper "$SKILL_DIR/scripts/asr_start.sh" "$WORKSPACE_DIR/bin/asr-start.sh"
 copy_helper "$SKILL_DIR/scripts/configure_target_search_scope.py" "$WORKSPACE_DIR/bin/configure-target-search-scope.py"
 copy_helper "$SKILL_DIR/scripts/asr_exec.sh" "$WORKSPACE_DIR/bin/asr-exec.sh"

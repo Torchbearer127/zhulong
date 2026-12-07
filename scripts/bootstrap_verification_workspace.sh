@@ -289,6 +289,8 @@ else:
     return_code = 0
 
 for relative in (
+    "assets",
+    "assets/schemas",
     "bin",
     "scripts",
     "docker",

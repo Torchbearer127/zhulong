@@ -169,15 +169,17 @@ def check_finalization(root: Path, scratch: Path, env: dict[str, str]) -> None:
     print("generated finalizer: synthetic R2 no-confirmed completion and assertion passed", flush=True)
 
 
-def check_unsafe_targets(root: Path, workspace: Path, env: dict[str, str]) -> None:
+def check_unsafe_targets(root: Path, workspace: Path, env: dict[str, str], *, targets: tuple[str, ...] | None = None) -> None:
+    targets = targets if targets is not None else tuple("bin/" + name for name in MODULES)
     for operation in ("bootstrap", "refresh"):
-        for name in MODULES:
+        for relative in targets:
+            name = Path(relative).name
             for kind in ("symlink", "hardlink", "fifo", "directory"):
                 active = workspace
                 if operation == "bootstrap":
                     active = workspace.parent / f"unsafe-{name}-{kind}" / workspace.name
-                    (active / "bin").mkdir(parents=True)
-                target = active / "bin" / name
+                    (active / relative).parent.mkdir(parents=True)
+                target = active / relative
                 original = target.read_bytes() if target.exists() else None
                 target.unlink(missing_ok=True)
                 marker = active.parent / "outside-marker"
@@ -209,7 +211,48 @@ def check_unsafe_targets(root: Path, workspace: Path, env: dict[str, str]) -> No
                 marker.unlink()
                 if operation == "bootstrap":
                     shutil.rmtree(active.parent)
-    print("bootstrap/refresh: symlink, hardlink, FIFO and directory targets rejected for all six modules", flush=True)
+    print(f"bootstrap/refresh: symlink, hardlink, FIFO and directory rejected for {len(targets)} targets", flush=True)
+
+
+def check_unsafe_parent_directories(root: Path, workspace: Path, env: dict[str, str]) -> None:
+    for operation in ("bootstrap", "refresh"):
+        for relative in ("assets", "assets/schemas", "scripts"):
+            for kind in ("symlink", "file", "fifo"):
+                case = workspace.parent / (operation + "-" + relative.replace("/", "-") + "-" + kind)
+                active = case / workspace.name
+                if operation == "refresh":
+                    shutil.copytree(workspace, active)
+                else:
+                    (active / relative).mkdir(parents=True)
+                target = active / relative
+                target.rename(case / "saved-parent")
+                outside = case / "outside"
+                outside.mkdir()
+                marker = outside / "marker"
+                marker.write_bytes(b"outside parent must not change\n")
+                if kind == "symlink":
+                    target.symlink_to(outside, target_is_directory=True)
+                elif kind == "file":
+                    target.write_bytes(b"not a directory\n")
+                else:
+                    os.mkfifo(target)
+                if operation == "bootstrap":
+                    command = ["bash", str(root / "scripts/bootstrap_verification_workspace.sh"),
+                               "--target-dir", str(case), "--workspace-name", active.name, "--force"]
+                else:
+                    command = ["bash", str(root / "scripts/refresh_workspace_helpers.sh"),
+                               "--workspace", str(active)]
+                process = subprocess.run(command, env={**env, "SKILL_DIR": str(root)},
+                                         capture_output=True, text=True, timeout=90)
+                require(list(outside.iterdir()) == [marker]
+                        and marker.read_bytes() == b"outside parent must not change\n",
+                        f"{operation} wrote outside through {relative} {kind}")
+                messages = ("unsafe existing directory entry",) if operation == "bootstrap" else (
+                    "real directory", "Not a bootstrapped audit workspace")
+                require(process.returncode != 0 and any(message in process.stderr for message in messages),
+                        f"{operation} did not reject unsafe parent {relative} {kind}: {process.stderr}")
+                shutil.rmtree(case)
+    print("bootstrap/refresh: assets, schema and adapter parents rejected before outside writes", flush=True)
 
 
 def main() -> int:
@@ -245,6 +288,8 @@ def main() -> int:
         if args.help_only:
             return 0
         check_modules(root, workspace)
+        from selftest_plugin import exercise_workspace_tool_registry_snapshot
+        exercise_workspace_tool_registry_snapshot(root, workspace)
         check_isolated_dependencies(workspace, env, dependency_paths, home)
         check_evidence_paths(workspace, env, dependency_paths)
         legacy = bootstrap(args.legacy_root.resolve() if args.legacy_root else root, scratch / "legacy-repo", env)
@@ -258,9 +303,13 @@ def main() -> int:
         refresh(root, legacy, env)
         check_help(legacy, env)
         check_modules(root, legacy)
+        exercise_workspace_tool_registry_snapshot(root, legacy)
         check_evidence_paths(legacy, env, dependency_paths)
         check_finalization(root, scratch, env)
         check_unsafe_targets(root, workspace, env)
+        check_unsafe_parent_directories(root, workspace, env)
+        check_unsafe_targets(root, workspace, env, targets=(
+            "scripts/run-verification-case.sh", "assets/schemas/recon-result.schema.json"))
         denials = denial_log.read_text().splitlines() if denial_log.exists() else []
         expected_probe = str(tools / "docker") + " info --format {{json .}}"
         require(all(line == expected_probe for line in denials), "unexpected denied tool call: " + "\n".join(denials))
