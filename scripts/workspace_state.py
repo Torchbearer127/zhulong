@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from audit_text_safety import first_sensitive_document_text, tested_ref_value_kind
 
@@ -29,6 +30,89 @@ from blocked_verification import detect_blocked_verification
 
 CONFIRMED_BUNDLE_SUCCESS = "completed_with_confirmed_bundles"
 NO_CONFIRMED_SUCCESS = "completed_no_confirmed_findings"
+
+
+class RenderValidationResults:
+    """Optional, caller-owned reuse for one derived-view render only."""
+
+    def __init__(self) -> None:
+        self._results: dict[tuple[Any, ...], Any] = {}
+
+    MAX_FILE_BYTES = 16 * 1024 * 1024
+    MAX_TOTAL_BYTES = 64 * 1024 * 1024
+    MAX_ENTRIES = 10000
+    MAX_DEPTH = 32
+
+    @staticmethod
+    def _input_signature(workspace: Path, validator: Path) -> tuple[Any, ...] | None:
+        from evidence_io import SafeEvidenceError, safe_read_bytes
+
+        # These derived outputs are validated separately and are not inputs to
+        # target, bundle, or variant validators. Everything else, including
+        # delivered attachments and workspace-local helpers, participates.
+        outputs = {"handoff-state.json", "handoff-summary.md", "next-actions.json", "audit-timeline.json", "audit-timeline.html"}
+        entries: list[Any] = []
+        total_bytes = 0
+        entry_count = 0
+        roots = [workspace, validator.parent]
+        schemas = validator.parent.parent / "assets" / "schemas"
+        if schemas.exists():
+            roots.append(schemas)
+        try:
+            for root in roots:
+                if root.is_symlink() or not root.is_dir():
+                    return None
+                pending = [root]
+                while pending:
+                    base = pending.pop()
+                    with os.scandir(base) as children:
+                        for child in children:
+                            path = Path(child.path)
+                            relative = path.relative_to(root).as_posix()
+                            if root == workspace and relative in outputs:
+                                continue
+                            entry_count += 1
+                            if entry_count > RenderValidationResults.MAX_ENTRIES or len(Path(relative).parts) > RenderValidationResults.MAX_DEPTH:
+                                return None
+                            info = path.lstat()
+                            if stat.S_ISDIR(info.st_mode):
+                                if child.name != "__pycache__":
+                                    entries.append((str(root), relative, info.st_mode, info.st_uid))
+                                    pending.append(path)
+                            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                                total_bytes += info.st_size
+                                if info.st_size > RenderValidationResults.MAX_FILE_BYTES or total_bytes > RenderValidationResults.MAX_TOTAL_BYTES:
+                                    return None
+                                raw = safe_read_bytes(root, path, max_bytes=info.st_size)
+                                after = path.lstat()
+                                if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                                    return None
+                                entries.append((str(root), relative, info.st_mode, info.st_uid, hashlib.sha256(raw).hexdigest()))
+                            else:
+                                return None
+            return tuple(sorted(entries))
+        except (OSError, SafeEvidenceError):
+            return None
+
+    def run(self, workspace: Path, command: list[str], action: Callable[[], Any]) -> Any:
+        for value in command[2:]:
+            path = Path(value)
+            if ".." in path.parts:
+                return action()
+            if path.is_absolute():
+                try:
+                    path.relative_to(workspace)
+                except ValueError:
+                    return action()
+        validator = Path(command[1])
+        before = self._input_signature(workspace, validator)
+        key = (tuple(command), before)
+        if before is not None and key in self._results:
+            return copy.deepcopy(self._results[key])
+        value = action()
+        if before is not None and self._input_signature(workspace, validator) == before:
+            self._results[key] = copy.deepcopy(value)
+        return value
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -86,6 +170,7 @@ def _run_validate_all(
     workspace: Path,
     confirmed_dir: Path,
     language: str,
+    validation_results: RenderValidationResults | None = None,
 ) -> dict[str, Any]:
     validator = _script_path(
         workspace,
@@ -94,6 +179,9 @@ def _run_validate_all(
     )
     if validator is None:
         return {"error": "validate_all_report_bundles.py not found"}
+    if validation_results is not None:
+        command = [sys.executable, str(validator), "--confirmed-dir", str(confirmed_dir), "--language", language, "--json"]
+        return validation_results.run(workspace, command, lambda: _run_validate_all(workspace, confirmed_dir, language))
     proc = subprocess.run(
         [
             sys.executable,
@@ -126,6 +214,7 @@ def inspect_confirmed_bundles(
     *,
     confirmed_dir: Path | None = None,
     language: str = "auto",
+    validation_results: RenderValidationResults | None = None,
 ) -> dict[str, Any]:
     confirmed_root = confirmed_dir or workspace / "confirmed"
     dirs = confirmed_bundle_dirs(confirmed_root)
@@ -148,7 +237,7 @@ def inspect_confirmed_bundles(
             "validator_error": "",
         }
 
-    payload = _run_validate_all(workspace, confirmed_root, language)
+    payload = _run_validate_all(workspace, confirmed_root, language, validation_results)
     summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
     validated = int(summary.get("bundle_validated") or 0)
     partial = int(summary.get("partial_confirmed_bundle") or 0)
@@ -198,10 +287,13 @@ def detect_docker_evidence_only(workspace: Path) -> dict[str, Any]:
     }
 
 
-def _run_report_validator(workspace: Path, flag: str, path: Path) -> dict[str, Any]:
+def _run_report_validator(workspace: Path, flag: str, path: Path, validation_results: RenderValidationResults | None = None) -> dict[str, Any]:
     validator = _script_path(workspace, "validate-report-bundle.py", "validate_report_bundle.py")
     if validator is None:
         return {"ok": False, "error": "validate_report_bundle.py not found"}
+    if validation_results is not None:
+        command = [sys.executable, str(validator), "--workspace-dir", str(workspace), flag, str(path)]
+        return validation_results.run(workspace, command, lambda: _run_report_validator(workspace, flag, path))
     proc = subprocess.run(
         [sys.executable, str(validator), "--workspace-dir", str(workspace), flag, str(path)],
         capture_output=True,
@@ -219,6 +311,7 @@ def inspect_formal_variant_analysis(
     workspace: Path,
     *,
     validated_confirmed_bundle_count: int,
+    validation_results: RenderValidationResults | None = None,
 ) -> dict[str, Any]:
     variant_dir = workspace / "evidence" / "variant-analysis"
     seeds_path = variant_dir / "seeds.jsonl"
@@ -255,14 +348,14 @@ def inspect_formal_variant_analysis(
         errors.append("missing evidence/variant-analysis/variant-candidates.jsonl")
 
     if seeds_path.is_file():
-        seed_validation = _run_report_validator(workspace, "--variant-seed-card", seeds_path)
+        seed_validation = _run_report_validator(workspace, "--variant-seed-card", seeds_path, validation_results)
         if not seed_validation.get("ok"):
             errors.append(
                 "variant seed validation failed: "
                 + str(seed_validation.get("error") or seed_validation.get("output") or "unknown error")
             )
     if candidates_path.is_file():
-        candidate_validation = _run_report_validator(workspace, "--variant-candidates", candidates_path)
+        candidate_validation = _run_report_validator(workspace, "--variant-candidates", candidates_path, validation_results)
         if not candidate_validation.get("ok"):
             errors.append(
                 "variant candidates validation failed: "
@@ -292,12 +385,14 @@ def inspect_workspace_state(
     *,
     confirmed_dir: Path | None = None,
     language: str = "auto",
+    validation_results: RenderValidationResults | None = None,
 ) -> dict[str, Any]:
-    bundle_state = inspect_confirmed_bundles(workspace, confirmed_dir=confirmed_dir, language=language)
+    bundle_state = inspect_confirmed_bundles(workspace, confirmed_dir=confirmed_dir, language=language, validation_results=validation_results)
     docker_state = detect_docker_evidence_only(workspace)
     variant_state = inspect_formal_variant_analysis(
         workspace,
         validated_confirmed_bundle_count=int(bundle_state["validated_confirmed_bundle_count"]),
+        validation_results=validation_results,
     )
     state = {
         **bundle_state,
@@ -921,10 +1016,13 @@ def _run_json_validator(command: list[str]) -> tuple[bool, dict[str, Any] | None
     return proc.returncode == 0 and value.get("ok") is not False, value, "validator rejected input"
 
 
-def _run_target_validator(workspace: Path, path: Path, repo_root: Path) -> tuple[bool, str]:
+def _run_target_validator(workspace: Path, path: Path, repo_root: Path, validation_results: RenderValidationResults | None = None) -> tuple[bool, str]:
     validator = _script_path(workspace, "validate-target-contract.py", "validate_target_contract.py")
     if validator is None:
         return False, "target-contract validator is missing"
+    if validation_results is not None:
+        command = [sys.executable, str(validator), str(path)]
+        return validation_results.run(workspace, command, lambda: _run_target_validator(workspace, path, repo_root))
     try:
         proc = subprocess.run([sys.executable, str(validator), str(path)], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -955,6 +1053,7 @@ def _target_and_structured_refs(
     repo_root: Path,
     artifacts: dict[str, dict[str, Any]],
     issues: list[dict[str, Any]],
+    validation_results: RenderValidationResults | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     refs: list[tuple[str, str]] = []
     target_match = _find_one_named(workspace, "zhulong-target.yaml", issues)
@@ -973,7 +1072,7 @@ def _target_and_structured_refs(
             if not isinstance(target, dict) or not isinstance(target.get("tested_ref"), str) or not target.get("tested_ref", "").strip():
                 raise ValueError("target.tested_ref is missing")
             _append_tested_ref(refs, target_relative, target.get("tested_ref"), issues)
-            valid, message = _run_target_validator(workspace, target_path, repo_root)
+            valid, message = _run_target_validator(workspace, target_path, repo_root, validation_results)
             if not valid:
                 issues.append(_issue("TARGET_CONTRACT_INVALID", message, target_relative))
             _artifact(target_path, workspace, kind="target_contract", status="authoritative", artifacts=artifacts)
@@ -1232,10 +1331,12 @@ def _variant_analysis_status(
     validated_confirmed_bundle_count: int,
     artifacts: dict[str, dict[str, Any]],
     issues: list[dict[str, Any]],
+    validation_results: RenderValidationResults | None = None,
 ) -> dict[str, Any]:
     inspected = inspect_formal_variant_analysis(
         workspace,
         validated_confirmed_bundle_count=validated_confirmed_bundle_count,
+        validation_results=validation_results,
     )
     status = str(inspected.get("formal_variant_analysis_status") or "unknown")
     seed_relative = "evidence/variant-analysis/seeds.jsonl"
@@ -1308,6 +1409,7 @@ def derive_handoff_state(
     *,
     include_advisory_notes: bool = True,
     snapshot_override: WorkspaceSnapshot | None = None,
+    validation_results: RenderValidationResults | None = None,
 ) -> dict[str, Any]:
     """Derive one strict, path-redacted handoff document from authoritative files.
 
@@ -1342,7 +1444,7 @@ def derive_handoff_state(
             raise _contract_error("AUTHORITATIVE_STATE_MISSING", "projected state bytes are required")
         artifacts["stage-status.json"]["sha256"] = _sha256_bytes(snapshot.state_raw)
     refs: list[tuple[str, str]] = []
-    target_info, refs = _target_and_structured_refs(workspace, repo_root, artifacts, issues)
+    target_info, refs = _target_and_structured_refs(workspace, repo_root, artifacts, issues, validation_results)
     recon_info, triage_info = _collect_recon_triage(workspace, repo_root, artifacts, issues, refs)
     candidate_ids, verdict_ids = _collect_candidates_and_verdicts(workspace, artifacts, issues, refs)
     confirmed_dirs: list[str] = []
@@ -1352,7 +1454,7 @@ def derive_handoff_state(
     if confirmed_root.exists():
         if not _safe_directory_entry(confirmed_root):
             raise _contract_error("SYMLINK_PATH_REJECTED", "confirmed directory is not a real directory", path="confirmed")
-    bundle_summary = inspect_confirmed_bundles(workspace, language="auto")
+    bundle_summary = inspect_confirmed_bundles(workspace, language="auto", validation_results=validation_results)
     if int(bundle_summary.get("confirmed_bundle_dirs_total") or 0) > 0 and str(bundle_summary.get("validator_error") or ""):
         issues.append(_issue("BUNDLE_VALIDATOR_UNVERIFIABLE", "confirmed bundle validator did not return a usable result", "confirmed"))
     if confirmed_root.exists():
@@ -1379,6 +1481,7 @@ def derive_handoff_state(
         int(bundle_summary.get("validated_confirmed_bundle_count") or 0),
         artifacts,
         issues,
+        validation_results,
     )
     docker, docker_baseline, runtime, runtime_doc = _runtime_statuses(workspace, artifacts, issues)
     recording, recording_count = _recording_statuses(workspace, artifacts, issues)
@@ -1586,7 +1689,7 @@ def publish_handoff_state_document(workspace: Path, document: dict[str, Any]) ->
     )
 
 
-def generate_handoff_state(workspace: Path, repo_root: Path | None = None, *, write: bool = True) -> dict[str, Any]:
+def generate_handoff_state(workspace: Path, repo_root: Path | None = None, *, write: bool = True, validation_results: RenderValidationResults | None = None) -> dict[str, Any]:
     """Generate and optionally publish handoff-state.json under one state lock."""
     workspace = workspace.absolute()
     repo_root = (repo_root or workspace.parent).absolute()
@@ -1595,7 +1698,7 @@ def generate_handoff_state(workspace: Path, repo_root: Path | None = None, *, wr
         if before.state is None:
             raise _contract_error("AUTHORITATIVE_STATE_MISSING", "a committed journal and state view are required")
         before_signature = _snapshot_signature(workspace, before.state)
-        document = derive_handoff_state(workspace, repo_root)
+        document = derive_handoff_state(workspace, repo_root, validation_results=validation_results)
         sensitive_text = first_sensitive_document_text(document)
         if sensitive_text is not None:
             field, category = sensitive_text
@@ -1619,7 +1722,7 @@ def generate_handoff_state(workspace: Path, repo_root: Path | None = None, *, wr
             raise _contract_error("CONCURRENT_STATE_CHANGED", "authoritative journal or state became unreadable during handoff derivation") from exc
         if after.state is None or _snapshot_signature(workspace, after.state) != before_signature:
             raise _contract_error("CONCURRENT_STATE_CHANGED", "authoritative journal or state changed during handoff derivation")
-        second_document = derive_handoff_state(workspace, repo_root)
+        second_document = derive_handoff_state(workspace, repo_root, validation_results=validation_results)
         second_sensitive_text = first_sensitive_document_text(second_document)
         if second_sensitive_text is not None:
             field, category = second_sensitive_text
@@ -1781,14 +1884,14 @@ def read_handoff_state(workspace: Path) -> dict[str, Any]:
     return document
 
 
-def _validate_handoff_state_current_unlocked(workspace: Path, repo_root: Path) -> dict[str, Any]:
+def _validate_handoff_state_current_unlocked(workspace: Path, repo_root: Path, validation_results: RenderValidationResults | None = None) -> dict[str, Any]:
     try:
         existing = read_handoff_state(workspace)
     except HandoffContractError as exc:
         issue = _issue(exc.code, exc.message, HANDOFF_STATE_FILENAME)
         return {"ok": False, "issue_codes": [issue["code"]], "issues": [issue], "classification": "unverifiable"}
     try:
-        current = derive_handoff_state(workspace, repo_root)
+        current = derive_handoff_state(workspace, repo_root, validation_results=validation_results)
     except HandoffContractError as exc:
         issue = _issue(exc.code, exc.message, None)
         return {"ok": False, "issue_codes": [issue["code"]], "issues": [issue], "classification": "unverifiable"}
@@ -1824,11 +1927,11 @@ def _validate_handoff_state_current_unlocked(workspace: Path, repo_root: Path) -
     return result
 
 
-def validate_handoff_state_current(workspace: Path, repo_root: Path | None = None) -> dict[str, Any]:
+def validate_handoff_state_current(workspace: Path, repo_root: Path | None = None, *, validation_results: RenderValidationResults | None = None) -> dict[str, Any]:
     workspace = workspace.absolute()
     repo_root = (repo_root or workspace.parent).absolute()
     with workspace_lock(workspace, 10.0):
-        return _validate_handoff_state_current_unlocked(workspace, repo_root)
+        return _validate_handoff_state_current_unlocked(workspace, repo_root, validation_results)
 
 
 def checkpoint_document_from_handoff(workspace: Path, handoff: dict[str, Any]) -> dict[str, Any]:

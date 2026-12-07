@@ -197,6 +197,7 @@ REQUIRED_FILES = [
     "scripts/render_audit_timeline.py",
     "scripts/validate_audit_timeline.py",
     "scripts/selftest_audit_timeline.py",
+    "scripts/selftest_issue47_render_validation.py",
     "docs/runner-contracts/next-actions-contract-r1.md",
     "docs/runner-contracts/audit-timeline-r1.md",
     "docs/runner-contracts/candidate-identity-dedupe-r1.md",
@@ -317,6 +318,7 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/render_audit_timeline.py",
     "scripts/validate_audit_timeline.py",
     "scripts/selftest_audit_timeline.py",
+    "scripts/selftest_issue47_render_validation.py",
     "README.plugin-package.md",
     "INSTALL.plugin-package.md",
     "assets/tool-registry.json",
@@ -15860,6 +15862,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
     exercise_handoff_checkpoint_contract(skill_root)
     exercise_next_actions_contract(skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_audit_timeline.py")], skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_issue47_render_validation.py")], skill_root)
     exercise_audit_state_writer(skill_root)
     exercise_audit_state_recovery(skill_root)
     exercise_audit_transition_policy(skill_root)
@@ -16539,6 +16542,7 @@ def main() -> None:
     exercise_handoff_checkpoint_contract(plugin_root)
     exercise_next_actions_contract(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_audit_timeline.py")], plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue47_render_validation.py")], plugin_root)
     exercise_audit_state_writer(plugin_root)
     exercise_audit_state_recovery(plugin_root)
     exercise_audit_transition_policy(plugin_root)

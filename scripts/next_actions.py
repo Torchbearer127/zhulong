@@ -270,8 +270,8 @@ def derive_next_actions(workspace: Path, repo_root: Path | None = None) -> dict[
     }
 
 
-def _stale_document(workspace: Path, repo_root: Path) -> dict[str, Any]:
-    current = derive_handoff_state(workspace, repo_root)
+def _stale_document(workspace: Path, repo_root: Path, validation_results: Any = None) -> dict[str, Any]:
+    current = derive_handoff_state(workspace, repo_root, validation_results=validation_results)
     if current.get("integrity", {}).get("overall") != "valid":
         initial = _initialization_document(workspace, repo_root, current)
         if initial is not None:
@@ -282,17 +282,17 @@ def _stale_document(workspace: Path, repo_root: Path) -> dict[str, Any]:
     return {"schema_version": SCHEMA_VERSION, "generated_from_revision": current["generated_from_revision"], "generated_from_event_sequence": current["generated_from_event_sequence"], "tested_ref": current["tested_ref"], "protocol_mode": current["protocol_mode"], "handoff_state_sha256": _sha256(raw), "classification": "action_required", "actions": [action], "integrity": {"journal_digest": current["integrity"]["journal_digest"], "state_digest": current["integrity"]["state_digest"], "authoritative_digest": current["integrity"]["authoritative_digest"], "snapshot_consistent": True}}
 
 
-def generate_next_actions(workspace: Path, repo_root: Path | None = None, *, write: bool = True) -> dict[str, Any]:
+def generate_next_actions(workspace: Path, repo_root: Path | None = None, *, write: bool = True, validation_results: Any = None) -> dict[str, Any]:
     workspace = workspace.absolute(); repo_root = (repo_root or workspace.parent).absolute()
-    check = validate_handoff_state_current(workspace, repo_root)
+    check = validate_handoff_state_current(workspace, repo_root, validation_results=validation_results)
     stale_codes = {"HANDOFF_STATE_MISSING", "HANDOFF_STALE_REVISION", "HANDOFF_STALE_EVENT_SEQUENCE", "HANDOFF_TESTED_REF_DRIFT", "HANDOFF_ARTIFACT_DIGEST_DRIFT", "HANDOFF_COUNT_ID_DRIFT", "HANDOFF_JOURNAL_DIGEST_DRIFT", "HANDOFF_STATE_DIGEST_DRIFT", "HANDOFF_DERIVED_FIELD_DRIFT"}
     if check.get("ok"):
         document = derive_next_actions(workspace, repo_root)
-        after = validate_handoff_state_current(workspace, repo_root)
+        after = validate_handoff_state_current(workspace, repo_root, validation_results=validation_results)
         if not after.get("ok"):
             raise _error("CONCURRENT_STATE_CHANGED", "authority changed during next-action derivation")
     elif set(check.get("issue_codes") or []) & stale_codes:
-        document = _stale_document(workspace, repo_root)
+        document = _stale_document(workspace, repo_root, validation_results)
     else:
         raise _error("AUTHORITY_INVALID", "handoff or authority inputs are not safely verifiable")
     if write:
@@ -300,12 +300,12 @@ def generate_next_actions(workspace: Path, repo_root: Path | None = None, *, wri
     return document
 
 
-def validate_next_actions_current(workspace: Path, repo_root: Path | None = None) -> dict[str, Any]:
+def validate_next_actions_current(workspace: Path, repo_root: Path | None = None, *, validation_results: Any = None) -> dict[str, Any]:
     workspace = workspace.absolute(); repo_root = (repo_root or workspace.parent).absolute()
     try:
         path = _safe_workspace_path(workspace, NEXT_ACTIONS_FILENAME, field=NEXT_ACTIONS_FILENAME, allow_missing=False, expected="file")
         actual = json.loads(path.read_text(encoding="utf-8"))
-        expected = generate_next_actions(workspace, repo_root, write=False)
+        expected = generate_next_actions(workspace, repo_root, write=False, validation_results=validation_results)
     except (AuditStateError, OSError, UnicodeError, ValueError) as exc:
         return {
             "ok": False,

@@ -258,6 +258,7 @@ def _load_validated_flows(
     repo_root: Path,
     bindings: list[dict[str, str]],
     bundle_items: list[dict[str, Any]],
+    bundle_summary: dict[str, Any],
 ) -> list[dict[str, Any]]:
     candidates: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
     for relative, path in _discover_candidate_files(workspace):
@@ -310,7 +311,7 @@ def _load_validated_flows(
             ledger = json.loads(_safe_existing_file(workspace, "audit-disposition.json", "disposition ledger").read_text("utf-8"))
             from audit_disposition import validate_disposition_ledger
 
-            if not validate_disposition_ledger(workspace, ledger=ledger, language="auto").get("ok"):
+            if not validate_disposition_ledger(workspace, ledger=ledger, bundle_summary=bundle_summary, language="auto").get("ok"):
                 raise ValueError("rejected")
         except Exception as exc:
             raise _error("TIMELINE_DISPOSITION_INVALID", "disposition ledger failed its production validator") from exc
@@ -416,8 +417,7 @@ def _load_validated_flows(
     return flows
 
 
-def _bundle_projection(workspace: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    summary = inspect_confirmed_bundles(workspace, language="auto")
+def _bundle_projection(workspace: Path, summary: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if summary.get("validator_error"):
         raise _error("TIMELINE_BUNDLE_VALIDATOR_FAILED", "bundle validator did not return a usable result")
     items: list[dict[str, Any]] = []
@@ -449,10 +449,10 @@ def _bundle_projection(workspace: Path) -> tuple[dict[str, Any], list[dict[str, 
     }, items
 
 
-def _derived_statuses(workspace: Path, repo_root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def _derived_statuses(workspace: Path, repo_root: Path, validation_results: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
     handoff_path = workspace / HANDOFF_STATE_FILENAME
     if handoff_path.exists():
-        result = validate_handoff_state_current(workspace, repo_root)
+        result = validate_handoff_state_current(workspace, repo_root, validation_results=validation_results)
         if not result.get("ok"):
             raise _error("TIMELINE_HANDOFF_INVALID", "handoff-state.json is stale or invalid")
         handoff = {
@@ -469,7 +469,7 @@ def _derived_statuses(workspace: Path, repo_root: Path) -> tuple[dict[str, Any],
         try:
             from next_actions import validate_next_actions_current
 
-            result = validate_next_actions_current(workspace, repo_root)
+            result = validate_next_actions_current(workspace, repo_root, validation_results=validation_results)
         except Exception as exc:
             raise _error("TIMELINE_NEXT_ACTIONS_INVALID", "next-actions validator failed") from exc
         if not result.get("ok"):
@@ -507,8 +507,11 @@ def derive_timeline(workspace: Path, repo_root: Path | None = None) -> dict[str,
     snapshot = read_workspace_snapshot(workspace)
     if snapshot.state is None or not snapshot.journal.events:
         raise _error("TIMELINE_AUTHORITY_MISSING", "a validated journal and state view are required")
+    from workspace_state import RenderValidationResults
+
+    validation_results = RenderValidationResults()
     handoff = derive_handoff_state(
-        workspace, repo_root, include_advisory_notes=False
+        workspace, repo_root, include_advisory_notes=False, validation_results=validation_results
     )
     issues = handoff.get("integrity", {}).get("issues")
     if issues:
@@ -563,8 +566,9 @@ def derive_timeline(workspace: Path, repo_root: Path | None = None) -> dict[str,
         )
 
     target = _target_summary(workspace, handoff, bindings)
-    bundles, bundle_items = _bundle_projection(workspace)
-    flows = _load_validated_flows(workspace, repo_root, bindings, bundle_items)
+    bundle_summary = inspect_confirmed_bundles(workspace, language="auto", validation_results=validation_results)
+    bundles, bundle_items = _bundle_projection(workspace, bundle_summary)
+    flows = _load_validated_flows(workspace, repo_root, bindings, bundle_items, bundle_summary)
     bindings = sorted(
         {item["path"]: item for item in bindings}.values(),
         key=lambda item: (item["kind"], item["path"]),
@@ -585,7 +589,7 @@ def derive_timeline(workspace: Path, repo_root: Path | None = None) -> dict[str,
         for index, event in enumerate(events)
         if event["to_status"] in {"blocked", "paused"}
     ]
-    handoff_status, next_actions = _derived_statuses(workspace, repo_root)
+    handoff_status, next_actions = _derived_statuses(workspace, repo_root, validation_results)
     state = snapshot.state
     verdict_statuses = {
         flow["verdict"]["status"]

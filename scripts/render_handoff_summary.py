@@ -17,6 +17,7 @@ from blocked_verification import detect_blocked_verification
 from evidence_io import atomic_write_bytes
 from workspace_state import (
     HANDOFF_STATE_FILENAME,
+    RenderValidationResults,
     derive_handoff_state,
     generate_handoff_state,
     inspect_workspace_state,
@@ -249,7 +250,7 @@ def finalization_integrity_lines(
         if workspace_state.get("formal_variant_analysis_status") != "completed":
             issues.append("completion claims confirmed bundles but formal seeded variant discovery is not completed")
     if claimed:
-        disposition_validation = validate_disposition_ledger(workspace, result=result, language="auto")
+        disposition_validation = validate_disposition_ledger(workspace, result=result, bundle_summary=workspace_state, language="auto")
         if not disposition_validation.get("ok"):
             errors = disposition_validation.get("errors", [])
             first = str(errors[0]) if errors else "unknown ledger validation error"
@@ -482,11 +483,12 @@ def render(
     snapshot_override: WorkspaceSnapshot | None = None,
     handoff_state_override: dict[str, Any] | None = None,
 ) -> str:
+    validation_results = RenderValidationResults()
     if snapshot_override is None:
         status, events, _mode = read_normalized_workspace_events(workspace)
         # The human summary is gated on the same current derived state used by
         # the machine validator. Generation is bounded to handoff-state.json.
-        handoff_state = generate_handoff_state(workspace, repo_root, write=True)
+        handoff_state = generate_handoff_state(workspace, repo_root, write=True, validation_results=validation_results)
     else:
         status = dict(snapshot_override.state or {})
         events = normalized_snapshot_events(snapshot_override)
@@ -494,8 +496,9 @@ def render(
             workspace,
             repo_root,
             snapshot_override=snapshot_override,
+            validation_results=validation_results,
         )
-    workspace_state = inspect_workspace_state(workspace)
+    workspace_state = inspect_workspace_state(workspace, validation_results=validation_results)
     recent_events = events[-MAX_ROWS:]
     attack_surface = workspace / "attack-surface.md"
     initial_probes = workspace / "evidence/initial-probes/initial-probes-summary.json"
