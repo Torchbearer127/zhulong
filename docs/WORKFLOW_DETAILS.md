@@ -150,7 +150,7 @@ For detected Web/API surfaces, `verification` and `severity_escalation` plans
 recommend [`attacker-container-pattern.md`](../assets/references/attacker-container-pattern.md).
 Non-Web targets defer it; a Dockerfile or language stack alone does not select it.
 The reference describes controlled-wrapper limits and manual service prerequisites,
-not native Docker authorization. Fresh independent verification with `--execute`
+not native Docker authorization. Fresh independent verification with `--allow-execute`
 remains limited to Candidate R2, `runtime.type=docker`, network `none`, and `log_pattern`; it does
 not support HTTP or Compose execution. Unsupported entrypoints remain blocked,
 without host PoC fallback or treating wrapper oracle material as a verifier verdict.

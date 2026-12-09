@@ -180,7 +180,10 @@ record command text and exit codes, and avoid broad cleanup or PID signaling.
 
 ## Oracle Types
 
-R1 recognizes:
+R1 recognizes the following types in candidate metadata. Only `log_pattern`
+is supported for fresh execution. For example, `http_response_contains` may
+appear in a diagnostic, but an execution request with that oracle is rejected
+before the wrapper starts and does not publish a verdict.
 
 - `exit_code_zero`
 - `http_response_contains`

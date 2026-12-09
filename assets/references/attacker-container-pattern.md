@@ -18,7 +18,7 @@ interactive container shell, or a host-side PoC when it rejects a case.
 | --- | --- | --- |
 | Controlled wrapper, `docker-run` | One bounded container command; network defaults to `none`, with `bridge` or a static non-host custom network available when reviewed service traffic is necessary. | It does not start the target application or provision its network. |
 | Controlled wrapper, `docker-compose` | One selected service from pinned workspace-local inputs, under the closed sandbox subset. | Network is forced to `none`; no `depends_on`, build, external resources, or arbitrary mounts. This is not a multi-service Web stack launcher. |
-| Fresh independent verifier, `verify_candidate.py --execute` | Candidate R2, ordinary `runtime.type=docker`, network `none`, local sha256-pinned image, and `log_pattern`. | HTTP or Compose execution is unsupported; a wrapper run on a service network does not extend this scope. |
+| Fresh independent verifier, `verify_candidate.py --allow-execute` | Candidate R2, ordinary `runtime.type=docker`, network `none`, local sha256-pinned image, and `log_pattern`. | HTTP or Compose execution is unsupported; a wrapper run on a service network does not extend this scope. |
 
 For the full contracts, see
 [`tool-effects-execution-boundaries-r1.md`](../../docs/runner-contracts/tool-effects-execution-boundaries-r1.md),
