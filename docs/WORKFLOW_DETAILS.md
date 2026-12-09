@@ -870,6 +870,14 @@ descriptions, and captions. The renderer neither infers complete requests from
 PoC scripts nor draws or edits screenshots. Missing real material remains an
 unmet delivery requirement; synthetic test images are not substitutes.
 
+In the historical Pillow text renderer, drawing Chinese body text with Menlo
+produced missing-glyph boxes. Using a font with the required Chinese glyphs
+corrected those lines. The current core does not ship that renderer. A window
+capture records the text as displayed; it does not run Pillow's font selection.
+Inspect the original PNG before embedding it. If the window itself shows boxes,
+change its display font and capture again. Prefer ASCII `<REDACTED>` in HTTP
+headers; Chinese placeholders are also supported.
+
 The renderer preserves attachment bytes, writes
 `attachments/original-input-evidence.json`, and embeds the original image in the
 DOCX between its title, description, original-text path, and caption. Validation
