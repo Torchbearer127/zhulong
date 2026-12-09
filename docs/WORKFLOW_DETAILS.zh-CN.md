@@ -805,6 +805,12 @@ Dockerfile，不能另设参数、构建目标、替代镜像或忽略文件。�
 普通确认漏洞包流程在 docker 和报告校验通过后结束。最终审核录屏需要单独明确启用；
 普通漏洞包已经确认，并不代表它已经满足录屏交付或提交要求。
 
+审核意见要求完整复现视频时，参照外部 `zhulong-bundle-review` skill 的
+`Recording-completeness rejection` 和外部 `zhulong-record-bundle` skill 的
+`Reviewer-Facing Screen Set` 清单。清单涵盖视频本身的软件名称及版本、利用过程、
+原始 PoC 输入和脚本执行过程；只补 DOCX 无法满足该录屏意见。这份清单不绑定特定
+平台，不增加硬失败条件，普通交付仍不要求录屏。
+
 桌面录制由独立的 `zhulong-record-bundle` skill 负责。需要录屏时明确调用，并指定已有
 本体源码或已安装 skill 的根目录：
 

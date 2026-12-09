@@ -1041,6 +1041,14 @@ The ordinary confirmed-bundle path ends at Docker/report validation. Final
 screen recording is a separate opt-in path and does not turn an ordinary
 confirmed finding into a recording-ready or submission-ready artifact.
 
+When reviewer feedback asks for a complete reproduction video, consult
+`Recording-completeness rejection` in the external `zhulong-bundle-review`
+skill and `Reviewer-Facing Screen Set` in the external `zhulong-record-bundle`
+skill. Their checklist covers software name/version, exploitation, original
+PoC input, and script execution in the video itself; updating only the DOCX
+does not satisfy that feedback. This platform-neutral review checklist adds no
+hard-failure condition and does not require recording for ordinary delivery.
+
 Desktop capture is owned by the separate `zhulong-record-bundle` skill. Invoke
 it explicitly, naming the existing core source or installed skill root:
 
