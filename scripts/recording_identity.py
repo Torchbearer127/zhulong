@@ -59,15 +59,17 @@ def _first(*values: Any) -> str:
     return ""
 
 
-def _walk_mappings(value: Any) -> Iterable[dict[str, Any]]:
+def _walk_mappings(value: Any, *, excluded_keys: frozenset[str] = frozenset()) -> Iterable[dict[str, Any]]:
     if isinstance(value, Mapping):
         current = dict(value)
         yield current
-        for child in current.values():
-            yield from _walk_mappings(child)
+        for key, child in current.items():
+            if key in excluded_keys:
+                continue
+            yield from _walk_mappings(child, excluded_keys=excluded_keys)
     elif isinstance(value, list):
         for child in value:
-            yield from _walk_mappings(child)
+            yield from _walk_mappings(child, excluded_keys=excluded_keys)
 
 
 def _source_binding_candidates(documents: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -166,9 +168,14 @@ def _finding_slug(documents: list[Mapping[str, Any]]) -> str:
     return unique[0]
 
 
-def _marker(documents: list[Mapping[str, Any]], names: tuple[str, ...]) -> str:
+def _marker(
+    documents: list[Mapping[str, Any]],
+    names: tuple[str, ...],
+    *,
+    excluded_keys: frozenset[str] = frozenset(),
+) -> str:
     for document in documents:
-        for item in _walk_mappings(document):
+        for item in _walk_mappings(document, excluded_keys=excluded_keys):
             value = _first(*(item.get(name) for name in names))
             if value:
                 return value
@@ -217,7 +224,14 @@ def _trigger_context(documents: list[Mapping[str, Any]]) -> str:
     return " | ".join(dict.fromkeys(values))
 
 
-def _assert_consistent(documents: list[Mapping[str, Any]], field: str, value: str, *, ref_field: bool = False) -> None:
+def _assert_consistent(
+    documents: list[Mapping[str, Any]],
+    field: str,
+    value: str,
+    *,
+    ref_field: bool = False,
+    excluded_keys: frozenset[str] = frozenset(),
+) -> None:
     observed: list[str] = []
     aliases = {
         "software_name": ("project_name", "software_name", "package_name", "project"),
@@ -227,7 +241,7 @@ def _assert_consistent(documents: list[Mapping[str, Any]], field: str, value: st
     }
     names = aliases.get(field, (field,))
     for document in documents:
-        for item in _walk_mappings(document):
+        for item in _walk_mappings(document, excluded_keys=excluded_keys):
             item_value = _first(*(item.get(name) for name in names))
             if item_value:
                 observed.append(item_value)
@@ -270,7 +284,14 @@ def canonical_identity_from_documents(documents: list[Mapping[str, Any]]) -> dic
     ref, ref_kind = _pick_tested_ref(documents)
     slug = _finding_slug(documents)
     direct = _marker(documents, ("direct_impact_marker",))
-    oracle = _marker(documents, ("oracle_token", "oracle_marker"))
+    # A clean-room replay can carry a second runtime oracle; it is evidence for
+    # that replay, not a competing bundle-level recording identity marker.
+    oracle_identity_exclusions = frozenset({"clean_room_replay"})
+    oracle = _marker(
+        documents,
+        ("oracle_token", "oracle_marker"),
+        excluded_keys=oracle_identity_exclusions,
+    )
     code_context = _code_context(documents)
     trigger_context = _trigger_context(documents)
     missing = [
@@ -301,7 +322,12 @@ def canonical_identity_from_documents(documents: list[Mapping[str, Any]]) -> dic
     _assert_consistent(documents, "software_name", project)
     _assert_consistent(documents, "finding_slug", slug)
     _assert_consistent(documents, "direct_impact_marker", direct)
-    _assert_consistent(documents, "oracle_marker", oracle)
+    _assert_consistent(
+        documents,
+        "oracle_marker",
+        oracle,
+        excluded_keys=oracle_identity_exclusions,
+    )
     _assert_consistent(documents, "tested_ref", ref, ref_field=True)
     return identity
 

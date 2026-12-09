@@ -5,6 +5,18 @@ validated confirmed bundle; recording cannot confirm a vulnerability.
 
 Desktop capture belongs to the separate `zhulong-record-bundle` skill. Invoke it
 explicitly with `--zhulong-root` naming this core source or installed skill root.
+The optional `video.frame_extractor` records `macos-native` or `ffmpeg`.
+An omitted field retains the historical FFmpeg path, including its exact PNG
+hashes; validation never silently substitutes a different extractor.
+An optional stage `frame_index` binds a zero-based presentation frame from the
+finalized recording. Exact encoded-video index decoding uses an existing
+FFmpeg installation; fixture GIF/WebP frames use Pillow. A declared index
+fails closed if decoding is unavailable, out of range, or inconsistent with
+the frame/checkpoint hashes or actual presentation time falls outside the
+declared visual hold. Presentation time comes from media timestamps, not a
+frame-rate estimate. Omitted or null indices retain the declared
+timestamp extractor. A producer may choose that timestamp binding when the
+optional exact decoder is absent, but must then write a null index.
 The core does not control OBS or Terminal, install the recording skill, or
 delegate automatically. Ordinary delivery needs no recording skill. The former
 `scripts/auto_record_bundle.py` entry only reports the move and exits nonzero

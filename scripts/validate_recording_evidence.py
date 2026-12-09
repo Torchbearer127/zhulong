@@ -16,11 +16,13 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -86,12 +88,17 @@ VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".m4v", ".webm", ".gif", ".webp"}
 MIN_SIMILARITY = 0.86
 MIN_CONTENT_WIDTH = 32
 MIN_CONTENT_HEIGHT = 20
+NATIVE_FRAME_SAMPLE_DURATION_SECONDS = 0.05
 
 
 class RecordingEvidenceError(ValueError):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+class FrameIndexUnavailable(RecordingEvidenceError):
+    """The optional exact decoder is absent, rather than the media invalid."""
 
 
 def _error(code: str, message: str) -> RecordingEvidenceError:
@@ -160,7 +167,8 @@ def _validate_manifest_structure(manifest: Mapping[str, Any]) -> None:
     archive = manifest.get("archive")
     transaction = manifest.get("transaction")
     _require(isinstance(video, dict), RECORDING_MANIFEST_INVALID, "video must be an object")
-    _require_keys(video, {"path", "sha256", "size", "duration_seconds", "width", "height"}, {"path", "sha256", "size", "duration_seconds", "width", "height"}, "video")
+    _require_keys(video, {"path", "sha256", "size", "duration_seconds", "width", "height"}, {"path", "sha256", "size", "duration_seconds", "width", "height", "frame_extractor"}, "video")
+    _require(video.get("frame_extractor", "ffmpeg") in MEDIA_BACKENDS, RECORDING_MANIFEST_INVALID, "video.frame_extractor is invalid")
     _require(isinstance(replay, dict), RECORDING_MANIFEST_INVALID, "replay must be an object")
     _require_keys(replay, {"script_path", "script_sha256", "exit_code"}, {"script_path", "script_sha256", "exit_code"}, "replay")
     _require(isinstance(obs, dict), RECORDING_MANIFEST_INVALID, "obs must be an object")
@@ -268,13 +276,70 @@ def _ffprobe_metadata(path: Path) -> tuple[float, int, int, int]:
         raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"ffprobe returned incomplete metadata: {exc}") from exc
 
 
-def _media_metadata(path: Path) -> tuple[float, int, int, int]:
+MEDIA_BACKENDS = {"ffmpeg", "macos-native"}
+
+
+def _run_macos_media_tool(command: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"macOS media check failed: {exc}") from exc
+    if proc.returncode:
+        raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"{Path(command[0]).name} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    return proc
+
+
+def _macos_media_metadata(path: Path) -> tuple[float, int, int, int]:
+    # Unlike Spotlight's mdls, avmediainfo also reads unindexed staging files.
+    proc = _run_macos_media_tool(["/usr/bin/avmediainfo", str(path.resolve()), "--brief"])
+    duration = re.search(r"^Duration:\s*([0-9.]+) seconds", proc.stdout, re.MULTILINE)
+    dimensions = re.search(r"^Track \d+: Video,.*?Dimensions:\s*(\d+) x (\d+)", proc.stdout, re.MULTILINE)
+    if not duration or not dimensions:
+        raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, "macOS could not read video duration and dimensions; use an OBS MP4 or MOV recording")
+    seconds = float(duration.group(1))
+    width, height = map(int, dimensions.groups())
+    _require(math.isfinite(seconds) and seconds > 0 and width > 0 and height > 0,
+             RECORDING_VIDEO_CONTENT_UNVERIFIED, "macOS returned invalid video metadata")
+    # Native brief metadata has no exact frame count. Content is checked by
+    # decoding samples and the three distinct identity/context/impact frames.
+    return seconds, width, height, 0
+
+
+def _macos_extract_frame(path: Path, timestamp: float, output: Path) -> None:
+    _require(math.isfinite(timestamp) and timestamp >= 0, RECORDING_VIDEO_CONTENT_UNVERIFIED, "frame timestamp is invalid")
+    _require(Image is not None, RECORDING_VIDEO_CONTENT_UNVERIFIED, "Pillow is required for video screenshots")
+    with tempfile.TemporaryDirectory(prefix="zhulong-native-frame-") as temporary:
+        root = Path(temporary)
+        suffix = path.suffix.lower() if path.suffix.lower() in {".mp4", ".mov", ".m4v"} else ".mp4"
+        sample = root / ("sample" + suffix)
+        _run_macos_media_tool([
+            "/usr/bin/avconvert", "--source", str(path.resolve()),
+            "--preset", "PresetPassthrough", "--output", str(sample),
+            "--start", f"{timestamp:.6f}",
+            "--duration", f"{NATIVE_FRAME_SAMPLE_DURATION_SECONDS:.6f}", "--replace",
+        ])
+        _require(sample.is_file() and sample.stat().st_size > 0, RECORDING_VIDEO_CONTENT_UNVERIFIED, "avconvert produced no video sample")
+        _run_macos_media_tool(["/usr/bin/qlmanage", "-t", "-s", "1600", "-o", str(root), str(sample)])
+        thumbnail = root / (sample.name + ".png")
+        _require(thumbnail.is_file(), RECORDING_VIDEO_CONTENT_UNVERIFIED, "Quick Look produced no video thumbnail")
+        try:
+            with Image.open(thumbnail) as image:
+                image.convert("RGB").save(output, format="PNG")
+        except (OSError, ValueError) as exc:
+            raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"cannot decode native video thumbnail: {exc}") from exc
+
+
+def _media_metadata(path: Path, *, backend: str = "ffmpeg") -> tuple[float, int, int, int]:
+    _require(backend in MEDIA_BACKENDS, RECORDING_MANIFEST_INVALID, "video.frame_extractor is invalid")
     if path.suffix.lower() in {".gif", ".webp"}:
         return _gif_metadata(path)
+    if backend == "macos-native":
+        return _macos_media_metadata(path)
     return _ffprobe_metadata(path)
 
 
-def _extract_frame(path: Path, timestamp: float, output: Path) -> None:
+def _extract_frame(path: Path, timestamp: float, output: Path, *, backend: str = "ffmpeg") -> None:
+    _require(backend in MEDIA_BACKENDS, RECORDING_MANIFEST_INVALID, "video.frame_extractor is invalid")
     if Image is not None and path.suffix.lower() in {".gif", ".webp"}:
         try:
             with Image.open(path) as image:
@@ -290,6 +355,9 @@ def _extract_frame(path: Path, timestamp: float, output: Path) -> None:
                 return
         except (OSError, ValueError) as exc:
             raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"cannot extract fixture frame: {exc}") from exc
+    if backend == "macos-native":
+        _macos_extract_frame(path, timestamp, output)
+        return
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, "ffmpeg is unavailable for encoded frame extraction")
@@ -300,6 +368,57 @@ def _extract_frame(path: Path, timestamp: float, output: Path) -> None:
     )
     if proc.returncode != 0 or not output.is_file():
         raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"ffmpeg frame extraction failed: {proc.stderr.strip()}")
+
+
+def _extract_frame_index(path: Path, frame_index: int, output: Path) -> float:
+    """Decode an exact presentation frame and return its actual media time."""
+    _require(type(frame_index) is int and frame_index >= 0,
+             RECORDING_MANIFEST_INVALID, "frame_index must be a nonnegative integer")
+    if Image is not None and path.suffix.lower() in {".gif", ".webp"}:
+        try:
+            with Image.open(path) as image:
+                timestamp = 0.0
+                for index in range(frame_index):
+                    image.seek(index)
+                    timestamp += int(image.info.get("duration", 100)) / 1000.0
+                image.seek(frame_index)
+                image.convert("RGB").save(output, format="PNG")
+            return timestamp
+        except (EOFError, OSError, ValueError) as exc:
+            raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"cannot extract indexed fixture frame: {exc}") from exc
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        raise FrameIndexUnavailable(RECORDING_VIDEO_CONTENT_UNVERIFIED, "ffmpeg/ffprobe is unavailable for exact frame-index extraction")
+    try:
+        timing = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_streams",
+             "-show_entries", "frame=best_effort_timestamp:stream=time_base", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=120,
+        )
+        _require(timing.returncode == 0, RECORDING_VIDEO_CONTENT_UNVERIFIED, f"indexed frame timing failed: {timing.stderr.strip()}")
+        timing_data = json.loads(timing.stdout)
+        pts = timing_data["frames"][frame_index]["best_effort_timestamp"]
+        time_base = Fraction(timing_data["streams"][0]["time_base"])
+        _require(type(pts) is int and time_base > 0, RECORDING_VIDEO_CONTENT_UNVERIFIED, "indexed frame has invalid timestamp/time base")
+        timestamp = float(pts * time_base)
+        _require(math.isfinite(timestamp) and timestamp >= 0, RECORDING_VIDEO_CONTENT_UNVERIFIED, "indexed frame has invalid presentation time")
+    except (OSError, subprocess.TimeoutExpired, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError) as exc:
+        raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"cannot read indexed frame presentation time: {exc}") from exc
+    with tempfile.TemporaryDirectory(prefix="zhulong-indexed-frame-") as temporary:
+        decoded = Path(temporary) / "frame.png"
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-v", "error", "-i", str(path), "-map", "0:v:0",
+                 "-vf", f"select=eq(n\\,{frame_index})", "-frames:v", "1", "-y", str(decoded)],
+                capture_output=True, text=True, timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise _error(RECORDING_VIDEO_CONTENT_UNVERIFIED, f"exact frame decoding failed: {exc}") from exc
+        _require(proc.returncode == 0 and decoded.is_file(), RECORDING_VIDEO_CONTENT_UNVERIFIED,
+                 f"indexed frame is unavailable or outside the video: {proc.stderr.strip()}")
+        shutil.copyfile(decoded, output)
+    return timestamp
 
 
 def _validate_video(bundle_dir: Path, manifest: Mapping[str, Any], temp_dir: Path) -> tuple[Path, float, int, int]:
@@ -317,7 +436,7 @@ def _validate_video(bundle_dir: Path, manifest: Mapping[str, Any], temp_dir: Pat
     actual_hash = sha256_file(video_path)
     _require(actual_hash == video.get("sha256"), RECORDING_HASH_MISMATCH, "video sha256 does not match recording manifest")
     _require(video_path.stat().st_size == video.get("size"), RECORDING_HASH_MISMATCH, "video size does not match recording manifest")
-    duration, width, height, frames = _media_metadata(video_path)
+    duration, width, height, frames = _media_metadata(video_path, backend=video.get("frame_extractor", "ffmpeg"))
     _require(frames != 1 or video_path.suffix.lower() not in {".gif", ".webp"}, RECORDING_VIDEO_CONTENT_UNVERIFIED, "video contains no verifiable multi-frame content")
     _require(abs(duration - float(video["duration_seconds"])) <= 0.20, RECORDING_VIDEO_CONTENT_UNVERIFIED, "video duration differs from manifest")
     _require((width, height) == (video["width"], video["height"]), RECORDING_VIDEO_CONTENT_UNVERIFIED, "video dimensions differ from manifest")
@@ -331,7 +450,10 @@ def _stage_map(manifest: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     sequences: list[int] = []
     for stage in stages:
         _require(isinstance(stage, dict), RECORDING_MANIFEST_INVALID, "each stage must be an object")
-        _require_keys(stage, {"stage", "sequence", "event_timestamp", "video_timestamp", "hold_start", "hold_end", "expected_marker", "canonical_identity", "source_name", "source_window_identity", "source_checkpoint", "frame"}, {"stage", "sequence", "event_timestamp", "video_timestamp", "hold_start", "hold_end", "expected_marker", "canonical_identity", "source_name", "source_window_identity", "source_checkpoint", "frame"}, "stage")
+        _require_keys(stage, {"stage", "sequence", "event_timestamp", "video_timestamp", "hold_start", "hold_end", "expected_marker", "canonical_identity", "source_name", "source_window_identity", "source_checkpoint", "frame"}, {"stage", "sequence", "event_timestamp", "video_timestamp", "frame_index", "hold_start", "hold_end", "expected_marker", "canonical_identity", "source_name", "source_window_identity", "source_checkpoint", "frame"}, "stage")
+        frame_index = stage.get("frame_index")
+        _require(frame_index is None or (type(frame_index) is int and frame_index >= 0),
+                 RECORDING_MANIFEST_INVALID, "stage.frame_index must be null or a nonnegative integer")
         name = _text(stage.get("stage"))
         _require(name in EXPECTED_STAGES and name not in seen, RECORDING_MANIFEST_INVALID, "stage names must be unique identity/context/final-impact checkpoints")
         _require(type(stage.get("sequence")) is int and 1 <= stage["sequence"] <= 3, RECORDING_MANIFEST_INVALID, f"{name}.sequence is invalid")
@@ -370,6 +492,7 @@ def _validate_stage_content(
     stages = _stage_map(manifest)
     extracted: dict[str, Path] = {}
     previous_timestamp = -1.0
+    previous_frame_index = -1
     for name in EXPECTED_STAGES:
         stage = stages[name]
         event_time = stage["event_timestamp"]
@@ -381,6 +504,10 @@ def _validate_stage_content(
         _require(timestamp > previous_timestamp, RECORDING_VIDEO_CONTENT_UNVERIFIED, "recording stages are out of video order")
         _require(hold_end > hold_start, RECORDING_VIDEO_CONTENT_UNVERIFIED, f"{name} has no positive visual hold")
         previous_timestamp = timestamp
+        frame_index = stage.get("frame_index")
+        if frame_index is not None:
+            _require(frame_index > previous_frame_index, RECORDING_VIDEO_CONTENT_UNVERIFIED, "recording stages are out of encoded frame order")
+            previous_frame_index = frame_index
         stage_identity = stage["canonical_identity"]
         _require(_text(stage.get("source_name")) == _text(manifest["obs"].get("source_name")), RECORDING_WRONG_WINDOW, f"{name} OBS source identity changed")
         _require(_text(stage.get("source_window_identity")) == _text(manifest["obs"].get("window_identity")), RECORDING_WRONG_WINDOW, f"{name} OBS window identity changed")
@@ -405,7 +532,12 @@ def _validate_stage_content(
             raise _error(RECORDING_IMPACT_FRAME_MISSING, "final-impact frame lacks the direct-impact marker")
 
         frame_path = temp_dir / f"{name}-frame.png"
-        _extract_frame(video_path, float(timestamp), frame_path)
+        if stage.get("frame_index") is not None:
+            frame_time = _extract_frame_index(video_path, stage["frame_index"], frame_path)
+            _require(hold_start <= frame_time <= hold_end, RECORDING_VIDEO_CONTENT_UNVERIFIED,
+                     f"{name} indexed frame presentation time is outside its visual hold")
+        else:
+            _extract_frame(video_path, float(timestamp), frame_path, backend=manifest["video"].get("frame_extractor", "ffmpeg"))
         width, height, nonblack = _image_info(frame_path)
         _require(nonblack, RECORDING_VIDEO_CONTENT_UNVERIFIED, f"{name} encoded frame is black or empty")
         frame = stage["frame"]

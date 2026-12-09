@@ -54,7 +54,8 @@
         "size": { "type": "integer", "minimum": 1 },
         "duration_seconds": { "type": "number", "exclusiveMinimum": 0 },
         "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 }
+        "height": { "type": "integer", "minimum": 1 },
+        "frame_extractor": { "enum": ["ffmpeg", "macos-native"] }
       }
     },
     "replay": {
@@ -105,6 +106,7 @@
           "sequence": { "type": "integer", "minimum": 1, "maximum": 3 },
           "event_timestamp": { "type": "number", "minimum": 0 },
           "video_timestamp": { "type": "number", "minimum": 0 },
+          "frame_index": { "type": ["integer", "null"], "minimum": 0 },
           "hold_start": { "type": "number", "minimum": 0 },
           "hold_end": { "type": "number", "exclusiveMinimum": 0 },
           "expected_marker": { "type": "string", "minLength": 1 },

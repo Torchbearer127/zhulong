@@ -12281,6 +12281,51 @@ def exercise_recording_evidence_gate(plugin_root: Path) -> None:
     validator_path = plugin_root / "scripts/validate_recording_evidence.py"
     if str(plugin_root / "scripts") not in sys.path:
         sys.path.insert(0, str(plugin_root / "scripts"))
+    from recording_identity import RecordingIdentityError, canonical_identity_from_documents
+
+    identity_documents = [
+        {
+            "findings": [{
+                "slug": "datart-example",
+                "project_name": "Datart",
+                "source_binding": {
+                    "tested_ref": "1.0.0",
+                    "entrypoint": "unauthenticated request /example",
+                },
+                "attacker_condition": "unauthenticated request /example",
+                "code_context": [{
+                    "location": "src/Example.java:42",
+                    "summary": "attacker-controlled request input",
+                    "explanation": "unsafe operation",
+                }],
+                "verification_evidence": {
+                    "oracle_token": "DIRECT_IMPACT_CONFIRMED",
+                    "direct_impact_marker": "DIRECT_IMPACT_CONFIRMED",
+                    "clean_room_replay": {
+                        "oracle_token": "ZHULONG_ORACLE_CAND_0003=PASS",
+                    },
+                },
+            }],
+        },
+        {
+            "oracle_token": "DIRECT_IMPACT_CONFIRMED",
+            "direct_impact_marker": "DIRECT_IMPACT_CONFIRMED",
+            "clean_room_replay": {
+                "oracle_token": "ZHULONG_ORACLE_CAND_0003=PASS",
+            },
+        },
+    ]
+    identity = canonical_identity_from_documents(identity_documents)
+    if identity["oracle_marker"] != "DIRECT_IMPACT_CONFIRMED":
+        raise SystemExit("FAILED: nested clean-room oracle changed the recording identity marker")
+    try:
+        canonical_identity_from_documents(identity_documents + [{"oracle_token": "OTHER_ORACLE"}])
+    except RecordingIdentityError as exc:
+        if exc.code != "RECORDING_IDENTITY_MISMATCH":
+            raise SystemExit("FAILED: conflicting top-level oracle token used the wrong identity error") from exc
+    else:
+        raise SystemExit("FAILED: conflicting top-level oracle token was accepted")
+
     required = [
         "scripts/recording_identity.py",
         "scripts/validate_recording_evidence.py",
@@ -12313,6 +12358,36 @@ def exercise_recording_evidence_gate(plugin_root: Path) -> None:
     validator_module = importlib.util.module_from_spec(validator_spec)
     sys.modules[validator_spec.name] = validator_module
     validator_spec.loader.exec_module(validator_module)
+
+    native_media_calls: list[list[str]] = []
+    with tempfile.TemporaryDirectory(prefix="zhulong-native-frame-selftest-") as tempdir:
+        native_root = Path(tempdir)
+        native_video = native_root / "recording.mp4"
+        native_video.write_bytes(b"sanitized native-frame fixture")
+        native_output = native_root / "frame.png"
+
+        def fake_native_media_tool(command: list[str]) -> None:
+            native_media_calls.append(command)
+            if command[0] == "/usr/bin/avconvert":
+                sample = Path(command[command.index("--output") + 1])
+                sample.write_bytes(b"sanitized sample")
+            elif command[0] == "/usr/bin/qlmanage":
+                output_dir = Path(command[command.index("-o") + 1])
+                Image.new("RGB", (64, 36), (32, 48, 64)).save(output_dir / (Path(command[-1]).name + ".png"))
+
+        original_media_runner = validator_module._run_macos_media_tool
+        validator_module._run_macos_media_tool = fake_native_media_tool
+        try:
+            validator_module._macos_extract_frame(native_video, 12.345, native_output)
+        finally:
+            validator_module._run_macos_media_tool = original_media_runner
+        avconvert_call = next(call for call in native_media_calls if call[0] == "/usr/bin/avconvert")
+        if avconvert_call[avconvert_call.index("--start") + 1] != "12.345000":
+            raise SystemExit("FAILED: native frame extraction changed the exact checkpoint start time")
+        if avconvert_call[avconvert_call.index("--duration") + 1] != f"{validator_module.NATIVE_FRAME_SAMPLE_DURATION_SECONDS:.6f}":
+            raise SystemExit("FAILED: native frame extraction sampled a clip long enough for Quick Look to select a later screen")
+        if not native_output.is_file():
+            raise SystemExit("FAILED: native frame extraction did not create its output image")
 
     def finding() -> dict[str, object]:
         return {
@@ -12562,6 +12637,21 @@ def exercise_recording_evidence_gate(plugin_root: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="zhulong-recording-selftest-") as tempdir:
         root = Path(tempdir)
         base_bundle, base_checkpoint = fixture(root)
+
+        case, checkpoint = copy_case(root, base_bundle, base_checkpoint, "native-media")
+        data = json.loads((case / "recording-evidence.json").read_text())
+        data["video"]["frame_extractor"] = "macos-native"
+        (case / "recording-evidence.json").write_text(json.dumps(data, indent=2) + "\n")
+        native_result = json.loads(run_capture([
+            sys.executable, str(validator_path), "--bundle-dir", str(case),
+            "--checkpoint-dir", str(checkpoint), "--json",
+        ], plugin_root))
+        if native_result.get("status") != "passed":
+            raise SystemExit("FAILED: explicitly selected native-media material did not validate")
+        data["video"]["frame_extractor"] = "unrecognized-extractor"
+        (case / "recording-evidence.json").write_text(json.dumps(data, indent=2) + "\n")
+        if error_code(case, checkpoint) != "RECORDING_MANIFEST_INVALID":
+            raise SystemExit("FAILED: unknown frame extractor was silently substituted")
 
         case, checkpoint = copy_case(root, base_bundle, base_checkpoint, "case-01")
         data = json.loads((case / "recording-evidence.json").read_text())
