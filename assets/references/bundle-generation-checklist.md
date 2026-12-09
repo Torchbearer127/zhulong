@@ -60,5 +60,6 @@ Before creating a final `confirmed/<slug>/` bundle:
 - [ ] Confirm the generated helper contains the three-stage checkpoint protocol and source-bound identity.
 - [ ] Validate `recording-evidence.json` with `scripts/validate_recording_evidence.py`.
 - [ ] Extract identity/context/impact screenshots from the final encoded video and register all three paths in every evidence index/inventory.
-- [ ] Build and validate the temporary UTF-8 ZIP before atomic promotion. If a diagnostic copy is needed after a later promotion failure, use `--keep-unpromoted-archive DIR` outside the final bundle; it never writes or overwrites the final ZIP path. `--zip-on-fail` is deprecated and creates no archive.
-- [ ] Keep failed OBS output and owned staging outside the final bundle, with the original bundle and archive unchanged.
+- [ ] For recording-only delivery, validate the staged report and recording evidence; no ZIP is needed and the archive is not submission-ready. For an explicitly requested submission archive, also validate the temporary UTF-8 ZIP before promotion.
+- [ ] If a diagnostic copy is needed after a later promotion failure, use `--keep-unpromoted-archive DIR` outside the final bundle; it never writes or overwrites the final ZIP path. `--zip-on-fail` is deprecated and creates no archive.
+- [ ] Keep failed recording output and owned staging outside the final bundle. A failed promotion must preserve the previous bundle and any existing archive.

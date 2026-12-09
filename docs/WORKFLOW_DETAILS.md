@@ -1114,11 +1114,15 @@ directory is deliberately `artifact_only` revalidation; it can recheck hashes,
 inventory, screenshots, and archive consistency, but cannot establish a new
 recording-time content proof.
 
-Promotion is transactional. OBS output and staging remain outside the final
+Promotion is transactional. Recording output and staging remain outside the final
 bundle; the staged bundle is checked by `validate_report_bundle.py` and
-`validate_recording_evidence.py`; a temporary UTF-8 ZIP passes `testzip()` and
-required-entry checks; only then are the bundle directory and ZIP atomically
-promoted. Replay, frame, archive, or promotion failure leaves the original
+`validate_recording_evidence.py` before bundle/video promotion. Archive creation
+is opt-in: recording-only delivery needs no ZIP and must not be marked
+submission-ready. Any existing ZIP is left untouched and may describe a previous
+recording. When a submission archive is explicitly requested, its
+temporary UTF-8 ZIP must also pass `testzip()`, required-entry, manifest-hash and
+size checks before the bundle directory and ZIP are atomically promoted.
+Replay, frame, requested archive, or promotion failure leaves the original
 bundle/video/screenshots/ZIP byte-identical and retains a labelled unpromoted
 recorder session. The maintained recording implementation lives in the separate
 `zhulong-record-bundle` source, not in the core or a generated core installation.

@@ -486,7 +486,7 @@ Use this checklist before publishing a tagged open-source release of Zhulong
 - [ ] `recording_time_observations` are documented and emitted only as non-authoritative consistency claims; `--finalize` requires live checkpoints for full validation, while later no-checkpoint revalidation reports artifact-only consistency.
 - [ ] The three canonical screenshots are derived from the final encoded video, hashed, non-duplicate, and registered in all three evidence/inventory targets.
 - [ ] `recording-evidence.json` passes `scripts/validate_recording_evidence.py` only after finalization; the ordinary report validator also passes.
-- [ ] Temporary ZIP passes UTF-8/readability, `testzip()`, required-entry, and manifest-hash checks before atomic promotion.
+- [ ] Recording-only delivery is accepted without a ZIP and its archive state is not submission-ready. When a submission archive is explicitly requested, the temporary ZIP passes UTF-8/readability, `testzip()`, required-entry, manifest-hash and size checks before atomic promotion.
 - [ ] The separate recorder restores only its own OBS window edit if still current, before validation/promotion; restoration failure cannot replace the original bundle/video/ZIP. Its optional `--keep-unpromoted-archive DIR` retains only a verified staged archive after later promotion failure, external and non-overwriting; deprecated `--zip-on-fail` creates no archive.
 - [ ] A forced replay/archive/promotion failure leaves the original bundle, video, screenshots, and ZIP byte-identical; failed raw output remains outside the final path with an owned staging marker.
 

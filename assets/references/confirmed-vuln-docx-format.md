@@ -558,9 +558,10 @@ black or empty frames, identity/impact omissions, duplicates, unregistered
 files, and source mismatches. The recording gate runs after the ordinary report
 validator and does not upgrade a confirmed finding by itself.
 
-The recorder copies OBS output into owned staging, validates the staged report,
-recording manifest, and temporary ZIP, then atomically promotes the staged
-directory and final archive. Failed replay, archive, or promotion leaves the
+The recorder validates the staged report and recording manifest before
+promoting the bundle with its video. Recording-only delivery needs no ZIP
+and is not a submission archive. Only an explicit archive request adds a
+temporary ZIP to validation and promotion. Failed replay, archive, or promotion leaves the
 original confirmed bundle and ZIP byte-identical and retains only labelled
 unpromoted diagnostic state outside the deliverable.
 

@@ -247,9 +247,11 @@ requires recorder-owned live checkpoints for full recording-time validation;
 later validation without them is artifact-only hash/inventory consistency and
 cannot become first-promotion authority.
 
-OBS output and recorder staging stay outside the confirmed bundle. A staged
-report, recording manifest, and temporary UTF-8 ZIP must pass their validators
-and `testzip()` before atomic promotion. Failed replay, archive, or promotion
+Recording output and staging stay outside the confirmed bundle. Recording-only
+delivery requires a valid staged report and recording manifest, not a ZIP.
+It does not establish submission-archive readiness. When a submission archive
+is requested, the temporary UTF-8 ZIP must also pass the archive validator
+and `testzip()` before promotion. Failed replay, archive, or promotion
 leaves the original bundle/video/screenshots/ZIP byte-identical and retains a
 labelled unpromoted recorder session for diagnosis.
 

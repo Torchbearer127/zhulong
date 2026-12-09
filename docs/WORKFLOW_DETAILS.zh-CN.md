@@ -864,10 +864,13 @@ attachments/evidence/screenshots/03-final-impact.png
 `artifact_only` 产物复核；它可以复核哈希、附件清单、截图和归档一致性，但不能重新
 建立录制时内容证明。
 
-提升过程采用事务机制：OBS 输出和暂存材料保持在最终漏洞包之外；暂存漏洞包必须同时
-通过 `validate_report_bundle.py` 与 `validate_recording_evidence.py`；临时 UTF-8 ZIP
-通过 `testzip()` 和必需条目校验后，漏洞包目录与 ZIP 才会原子提升。复现、视频帧、
-归档或提升失败时，原漏洞包、视频、截图和 ZIP 必须保持字节不变，并保留带标签的未提升
+提升过程采用事务机制：录制输出和暂存材料保持在最终漏洞包之外；暂存漏洞包必须同时
+通过 `validate_report_bundle.py` 与 `validate_recording_evidence.py`，才能提升漏洞包和视频。
+仅录制交付不要求 ZIP，归档状态不得标为可提交。已有 ZIP 保持原样，可能对应上一次录制。
+明确要求提交归档时，
+临时 UTF-8 ZIP 还须通过 `testzip()`、必需条目、清单哈希和大小校验，漏洞包目录与 ZIP
+才会原子提升。复现、视频帧、已请求的归档或提升失败时，原漏洞包、视频、截图和 ZIP
+必须保持字节不变，并保留带标签的未提升
 录制会话。录制实现的维护源码位于独立的 `zhulong-record-bundle`，不在本体或生成的
 本体安装目录中。
 
