@@ -874,6 +874,8 @@ attachments/evidence/screenshots/03-final-impact.png
 录制会话。录制实现的维护源码位于独立的 `zhulong-record-bundle`，不在本体或生成的
 本体安装目录中。
 
+提供录制 ZIP 时，如果包目录或 ZIP 中含有已知的 Office 临时文件或 macOS 元数据，本体校验器会拒绝该归档，但不会删除任何文件。
+
 `--keep-unpromoted-archive DIR` 是可选参数，绝不会写入采用最终名称的 ZIP。只有暂存
 ZIP 已完整通过校验、随后提升失败时，才会向用户明确指定且位于漏洞包之外的目录复制
 未提升诊断归档；它不会覆盖已有诊断副本。旧参数 `--zip-on-fail` 仅输出弃用警告，

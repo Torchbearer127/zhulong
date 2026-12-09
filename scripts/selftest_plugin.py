@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import warnings
 from pathlib import Path, PurePath
 from unittest import mock
 from xml.etree import ElementTree as ET
@@ -12270,6 +12271,85 @@ def exercise_structured_blocker_cli(plugin_root: Path) -> None:
     print("STRUCTURED BLOCKER SELFTEST PASSED: blocked facts first, same-identity recovery only")
 
 
+def exercise_recording_archive_hygiene(validator: object) -> None:
+    """Check only the archive subgate, without changing media/identity authority."""
+    with tempfile.TemporaryDirectory(prefix="zhulong-recording-archive-") as temporary:
+        root = Path(temporary)
+        bundle = root / "bundle"
+        bundle.mkdir()
+        manifest = {"archive": {"status": "not_ready", "required_entries": ["report.docx"]}}
+        (bundle / "recording-evidence.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (bundle / "report.docx").write_bytes(b"historical report bytes")
+        legal_names = ("package-lock.json", "uv.lock", "ordinary.lock", "ordinary.tmp", ".hidden",
+                       "~notes", "~$notes.txt", "~$report.docx.bak", "__MACOSX_notes", ".DS_Store.txt")
+        for name in legal_names:
+            (bundle / name).write_bytes(name.encode("utf-8"))
+        with zipfile.ZipFile(bundle / "source.zip", "w") as embedded:
+            embedded.writestr("~$upstream.docx", b"unmodified upstream source")
+
+        def write_archive(path: Path, extra: str | None = None, omit: str | None = None, changed: str | None = None) -> None:
+            with zipfile.ZipFile(path, "w") as handle:
+                for source in sorted(bundle.rglob("*")):
+                    if source.is_file() and source.name != omit:
+                        name = "bundle/" + source.relative_to(bundle).as_posix()
+                        handle.writestr(name, b"tampered" if source.name == changed else source.read_bytes())
+                if extra is not None:
+                    handle.writestr(extra, b"" if extra.endswith("/") else b"archive-only bytes")
+
+        def reject(path: Path, code: str) -> None:
+            try:
+                validator._validate_archive(bundle, manifest, path, None)
+            except validator.RecordingEvidenceError as exc:
+                if exc.code != code:
+                    raise SystemExit(f"FAILED: archive expected {code}, got {exc}") from exc
+            else:
+                raise SystemExit(f"FAILED: archive hygiene unexpectedly accepted {path.name}")
+
+        clean = root / "clean-historical.zip"
+        write_archive(clean)
+        before = {p.relative_to(bundle).as_posix(): p.read_bytes() for p in bundle.rglob("*") if p.is_file()}
+        archive_before = clean.read_bytes()
+        validator._validate_archive(bundle, manifest, clean, None)
+        # Office document/template/slideshow extensions, matched case-insensitively.
+        office_extensions = ("doc", "docx", "docm", "dot", "dotx", "dotm", "xls", "xlsx", "xlsm", "xlsb",
+                             "xlt", "xltx", "xltm", "ppt", "pptx", "pptm", "pot", "potx", "potm", "pps", "ppsx", "ppsm")
+        dirty_names = ["~$example." + extension.upper() for extension in office_extensions]
+        dirty_names += ["attachments/~$nested.docx", ".DS_Store", "attachments/.DS_Store", "attachments/._report.docx",
+                        "__MACOSX/extra", "bundle/__MACOSX/", "bundle/~$directory.docx/", "bundle/attachments/._directory/"]
+        for index, name in enumerate(dirty_names):
+            archive = root / f"dirty-{index}.zip"
+            write_archive(archive, extra=name)
+            dirty_before = archive.read_bytes()
+            reject(archive, "RECORDING_ARCHIVE_INCOMPLETE")
+            if archive.read_bytes() != dirty_before:
+                raise SystemExit("FAILED: rejected archive was modified")
+        for index, name in enumerate(("~$example.docx", "attachments/~$nested.XLSX", ".DS_Store", "attachments/._source", "__MACOSX/extra")):
+            junk = bundle / name
+            junk.parent.mkdir(parents=True, exist_ok=True)
+            junk.write_bytes(b"preserved junk")
+            archive = root / f"source-junk-{index}.zip"
+            write_archive(archive)
+            reject(archive, "RECORDING_ARCHIVE_INCOMPLETE")
+            junk.unlink()  # Only the synthetic fixture created above.
+            if junk.parent.name == "__MACOSX":
+                junk.parent.rmdir()
+        for label, extra, omit, changed, code in (
+            ("required", None, "report.docx", None, "RECORDING_ARCHIVE_INCOMPLETE"),
+            ("whole-file", None, "ordinary.lock", None, "RECORDING_ARCHIVE_INCOMPLETE"),
+            ("hash", None, None, "ordinary.lock", "RECORDING_HASH_MISMATCH"),
+            ("duplicate", "bundle/report.docx", None, None, "RECORDING_ARCHIVE_INCOMPLETE"),
+            ("path", "../outside", None, None, "RECORDING_ARCHIVE_INCOMPLETE"),
+        ):
+            archive = root / (label + ".zip")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                write_archive(archive, extra=extra, omit=omit, changed=changed)
+            reject(archive, code)
+        if clean.read_bytes() != archive_before or before != {p.relative_to(bundle).as_posix(): p.read_bytes() for p in bundle.rglob("*") if p.is_file()}:
+            raise SystemExit("FAILED: archive hygiene modified clean historical fixture bytes")
+    print("RECORDING ARCHIVE HYGIENE SELFTEST PASSED: finite junk names, legal names, bytes and existing archive gates")
+
+
 def exercise_recording_evidence_gate(plugin_root: Path) -> None:
     """Exercise platform-neutral recording materials and renderer handshakes."""
 
@@ -12358,6 +12438,7 @@ def exercise_recording_evidence_gate(plugin_root: Path) -> None:
     validator_module = importlib.util.module_from_spec(validator_spec)
     sys.modules[validator_spec.name] = validator_module
     validator_spec.loader.exec_module(validator_module)
+    exercise_recording_archive_hygiene(validator_module)
 
     native_media_calls: list[list[str]] = []
     with tempfile.TemporaryDirectory(prefix="zhulong-native-frame-selftest-") as tempdir:

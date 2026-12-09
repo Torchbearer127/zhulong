@@ -1127,6 +1127,8 @@ bundle/video/screenshots/ZIP byte-identical and retains a labelled unpromoted
 recorder session. The maintained recording implementation lives in the separate
 `zhulong-record-bundle` source, not in the core or a generated core installation.
 
+When a recording ZIP is supplied, the core validator rejects known Office temporary files and macOS metadata in either the bundle directory or the ZIP without deleting any files.
+
 `--keep-unpromoted-archive DIR` is optional and never writes a final-named ZIP.
 Only if a later promotion failure occurs after the staged ZIP has fully passed
 validation does it copy that unpromoted diagnostic archive to the explicit

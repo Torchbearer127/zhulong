@@ -23,7 +23,7 @@ import sys
 import tempfile
 import zipfile
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 try:
@@ -653,6 +653,32 @@ def _archive_member_name(root_name: str, relative: str) -> str:
     return f"{root_name.rstrip('/')}/{relative.lstrip('/')}"
 
 
+OFFICE_OWNER_SUFFIXES = frozenset({
+    ".doc", ".docx", ".docm", ".dot", ".dotx", ".dotm",
+    ".xls", ".xlsx", ".xlsm", ".xlsb", ".xlt", ".xltx", ".xltm",
+    ".ppt", ".pptx", ".pptm", ".pot", ".potx", ".potm", ".pps", ".ppsx", ".ppsm",
+})
+
+
+def check_archive_entry_hygiene(name: str) -> None:
+    """Reject finite editor/system leftovers in ZIP paths, not embedded archives."""
+    for component in PurePosixPath(name).parts:
+        office_owner = component.startswith("~$") and PurePosixPath(component).suffix.lower() in OFFICE_OWNER_SUFFIXES
+        if office_owner or component in {".DS_Store", "__MACOSX"} or component.startswith("._"):
+            raise _error(
+                RECORDING_ARCHIVE_INCOMPLETE,
+                f"archive contains an Office owner file or OS metadata entry: {name}; "
+                "save and close the editor or inspect system leftovers, then retry; no files were removed",
+            )
+
+
+def check_bundle_archive_hygiene(bundle_dir: Path) -> None:
+    """Check bundle paths for known archive leftovers without modifying the tree."""
+    check_archive_entry_hygiene(bundle_dir.name)
+    for path in sorted(bundle_dir.rglob("*")):
+        check_archive_entry_hygiene(path.relative_to(bundle_dir).as_posix())
+
+
 def _validate_archive(bundle_dir: Path, manifest: Mapping[str, Any], archive_path: Path | None, archive_root: str | None) -> None:
     archive = manifest["archive"]
     status = _text(archive.get("status"))
@@ -663,12 +689,15 @@ def _validate_archive(bundle_dir: Path, manifest: Mapping[str, Any], archive_pat
     if status == "ready":
         _require(archive.get("submission_ready") is True and archive.get("recording_ready") is True, RECORDING_ARCHIVE_INCOMPLETE, "ready archive is missing readiness state")
         _require(archive_path.name == _text(archive.get("archive_name")), RECORDING_ARCHIVE_INCOMPLETE, "archive filename differs from recording manifest")
+    check_bundle_archive_hygiene(bundle_dir)
     try:
         with zipfile.ZipFile(archive_path) as zf:
             _require(zf.testzip() is None, RECORDING_ARCHIVE_CORRUPT, "zip testzip did not pass")
             names = [item.filename for item in zf.infolist()]
             _require(len(names) == len(set(names)), RECORDING_ARCHIVE_INCOMPLETE, "archive contains duplicate entries")
             _require(all(name and not name.startswith("/") and ".." not in Path(name).parts for name in names), RECORDING_ARCHIVE_INCOMPLETE, "archive contains unsafe entry paths")
+            for name in names:
+                check_archive_entry_hygiene(name)
             root = archive_root or bundle_dir.name
             required = [_text(item) for item in archive.get("required_entries", [])]
             for relative in required:
