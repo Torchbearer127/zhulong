@@ -67,7 +67,7 @@ Use this checklist before publishing a tagged open-source release of Zhulong
 ## 3. Safety Contracts
 
 - [ ] Docker-only PoC and verification remains mandatory.
-- [ ] Docker unavailable means pause and preserve artifacts, not host fallback.
+- [ ] When Docker is unavailable, source review can continue; dynamic verification stays blocked, artifacts are preserved, and no verification runs on the host.
 - [ ] `assets/tool-registry.json` conforms to its strict R2 schema; tool names
   are globally unique, unknown fields are rejected, and prohibited entries have
   only the prohibited boundary, no active effects/wrapper, and no authority.
@@ -487,7 +487,7 @@ Use this checklist before publishing a tagged open-source release of Zhulong
 - [ ] The three canonical screenshots are derived from the final encoded video, hashed, non-duplicate, and registered in all three evidence/inventory targets.
 - [ ] `recording-evidence.json` passes `scripts/validate_recording_evidence.py` only after finalization; the ordinary report validator also passes.
 - [ ] Recording-only delivery is accepted without a ZIP and its archive state is not submission-ready. When a submission archive is explicitly requested, the temporary ZIP passes UTF-8/readability, `testzip()`, required-entry, manifest-hash and size checks before atomic promotion.
-- [ ] The separate recorder restores only its own OBS window edit if still current, before validation/promotion; restoration failure cannot replace the original bundle/video/ZIP. Its optional `--keep-unpromoted-archive DIR` retains only a verified staged archive after later promotion failure, external and non-overwriting; deprecated `--zip-on-fail` creates no archive.
+- [ ] The core validates source and window identity from the schema v1 `obs` field in capture-helper and historical OBS materials without running OBS. The separate recorder's optional `--keep-unpromoted-archive DIR` retains only a verified staged archive after later promotion failure, external and non-overwriting; deprecated `--zip-on-fail` creates no archive.
 - [ ] A forced replay/archive/promotion failure leaves the original bundle, video, screenshots, and ZIP byte-identical; failed raw output remains outside the final path with an owned staging marker.
 
 ## 6.5 Authority-Boundary Repair

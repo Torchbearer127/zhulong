@@ -145,8 +145,8 @@ written to stdout (forwarded to stderr by the launcher on failure). Direct
 details; direct bootstrap and local prepare keep their failure diagnostics.
 If advice cannot be derived, startup displays `guidance unavailable` and keeps
 the diagnostics without changing authority gates or the existing startup exit semantics.
-Current-session teammate PID notices appear with `--verbose` or
-`--prompt-runtime-pid-review`. Those processes must not be terminated as stale
+In Claude Code host mode, `--verbose` or `--prompt-runtime-pid-review` shows
+any current-session teammate PIDs found by the OMC check. Those processes must not be terminated as stale
 residue; PID review does not signal processes.
 
 Start from a remote repository:
@@ -182,7 +182,7 @@ bash scripts/zhulong_audit.sh --source https://github.com/owner/repo --json
 Show suspicious multi-agent worker processes for manual review:
 
 ```bash
-bash scripts/zhulong_audit.sh --repo-root /path/to/repo --prompt-runtime-pid-review
+bash scripts/zhulong_audit.sh --repo-root /path/to/repo --host claude-code --prompt-runtime-pid-review
 ```
 
 This option only prints review information. It does not clean up or terminate
@@ -194,6 +194,7 @@ processes.
 | --- | --- | --- |
 | `--source VALUE` | Starting from a URL, local path, or `owner/repo` shorthand. | Use either `--source` or `--repo-root`, not both. |
 | `--repo-root DIR` | Starting from an already cloned repository. | Use either `--source` or `--repo-root`, not both. |
+| `--host HOST` | Select `claude-code`, `codex`, `dsh`, or `generic`. | Overrides `ZHULONG_HOST`; the default and unknown values resolve to `generic`. Only `claude-code` runs the read-only OMC check. |
 | `--workspace-root DIR` | You want remote clones placed under a specific directory. | Defaults to the current directory. |
 | `--workspace-name NAME` | You want a fixed audit workspace name. | Otherwise Zhulong creates `security-research-YYYYMMDD-HHMMSS`. |
 | `--output-language LANG` | You want report artifacts in `zh-CN` or `en-US`. | Use explicit locale values, not free-form language names. |

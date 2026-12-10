@@ -262,7 +262,7 @@ confirmed/<vulnerability-slug>/
 | :--- | :---: | :--- | :--- |
 | **本地 AI 编程 Agent 运行时** | 预期工作流必选 | 读取烛龙 skill 和文档，协调仓库审计，并运行本地脚本。Claude Code 和 Codex 用户级 skill 同步路径均已通过测试；脚本方式的手动启动仍可用。DeepSeek Harness 目前仅有限接入共享 skill 目录。 | [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code/overview), [Codex Agent Skills docs](https://developers.openai.com/codex/skills), [DeepSeek Harness 接入说明](docs/DSH_SKILL_ADAPTATION.zh-CN.md) |
 | **Python 3.11+** | 必选 | 运行自动检查、完成检查、自检、报告渲染辅助脚本和工作区完整性检查。 | [python.org](https://www.python.org/) |
-| **Docker Engine / Docker Desktop** | 已确认漏洞必选 | 提供隔离复现运行时。docker 不可用时，烛龙会暂停或记录验证受阻，不回退到宿主机执行。 | [docker docs](https://docs.docker.com/engine/) |
+| **Docker Engine / Docker Desktop** | 已确认漏洞必选 | docker 不可用时，仍可梳理源码；需要运行目标的验证会受阻，烛龙不会改在宿主机上执行。 | [docker docs](https://docs.docker.com/engine/) |
 | **docker compose** | 目标验证使用 docker compose 时必选 | 使用项目原生或生成的 docker compose 文件启动目标应用和验证栈。 | [docker compose docs](https://docs.docker.com/compose/) |
 | **Git** | 远程目标必选 | 克隆目标仓库并保留源码上下文。 | [git-scm.com](https://git-scm.com/) |
 | **POSIX shell / Bash** | 必选 | 运行工作区辅助脚本、docker 环境卫生检查、初始探测任务和复现脚本。 | [GNU Bash](https://www.gnu.org/software/bash/) |

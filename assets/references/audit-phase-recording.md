@@ -35,12 +35,10 @@ Reviewer pause variables are visual holds, never readiness or retry timers.
 Public issue text must not disclose unpublished target names, payloads, PoC
 commands, bundle paths, attachment names, or local filesystem paths.
 
-The separate recorder owns Terminal creation and exact native OBS window
-binding. It restores only its own window-setting edit if that setting still
-matches its binding, before validation and promotion. An idle black prompt is
-not a final-content frame and is not blocked by a preview-brightness preflight.
-Final encoded frames, identity, live checkpoints and archive gates remain
-required. Historical OBS fields remain readable data, not desktop authority.
+The separate recorder captures its own window with capture-helper. The core
+checks the final encoded frames, source and window identity, live checkpoints
+at finalization, and any supplied archive. Schema v1 retains the `obs` field
+so the core can validate historical OBS metadata without running OBS.
 
 ## Exit
 

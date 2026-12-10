@@ -811,37 +811,23 @@ Dockerfile，不能另设参数、构建目标、替代镜像或忽略文件。�
 原始 PoC 输入和脚本执行过程；只补 DOCX 无法满足该录屏意见。这份清单不绑定特定
 平台，不增加硬失败条件，普通交付仍不要求录屏。
 
-桌面录制由独立的 `zhulong-record-bundle` skill 负责。需要录屏时明确调用，并指定已有
-本体源码或已安装 skill 的根目录：
-
-```bash
-python3 <recording-skill>/scripts/auto_record_bundle.py confirmed/<slug> \
-  --zhulong-root <zhulong-root> \
-  --repo-root . \
-  --mode record \
-  --engine docker
-```
+需要桌面录制时，显式调用独立的 `zhulong-record-bundle` skill，用 `--zhulong-root`
+指定本体源码或已安装 skill 的根目录。录制器通过 capture-helper 采集自己的窗口。
 
 本体不控制 OBS 或 Terminal，不安装录屏 skill，也不自动委托。普通交付不需要录屏
 skill。旧的本体 `scripts/auto_record_bundle.py` 只提示迁移，除帮助外均非零退出，
-不读取漏洞包、不创建暂存目录。历史材料和 OBS 元数据仍由原有身份库、校验器读取。
+不读取漏洞包、不创建暂存目录。
 
 独立录制器从漏洞包内的 `findings.json`、`validity-review.json`、
 `verification-evidence.json` 以及源码绑定合同材料解析统一录制身份。它要求根脚本实现
 `identity`、`code_or_trigger_context`、`final_impact` 三阶段检查点协议。根脚本只向
-录制器拥有的临时目录写入事件；适配器校验 OBS 来源和窗口，在漏洞包外临时保存实时
+录制器拥有的临时目录写入事件；录制器核对采集来源和窗口，在漏洞包外临时保存实时
 检查点图片，并写入确认文件。缺少协议的手写辅助脚本会在录制模式下拒绝继续；没有录制
 环境变量时，普通复现不会等待确认。
 
 确认文件按 JSON 语义解析，而不是匹配固定文本片段。辅助脚本要求该文件是录制器目录
 内的普通文件，并且其中的协议版本、`ack` 状态、阶段、整数序号和预期标记都准确匹配。
 JSON 使用紧凑或美化格式、包含不同空白或调整键顺序，都不会改变协议判断。
-
-独立录制器先创建自有 Terminal 窗口，再绑定准确的 OBS 原生窗口条目并回读确认。
-它不会停止已有录制。停止自己的录制后，先采集元数据，再恢复本次改过的窗口设置；只有
-当前值仍是本次绑定值才会恢复，不覆盖用户后续修改。恢复检查在产物校验和提升之前完成。
-空闲黑底提示符不受预览亮度预检阻挡，最终编码视频仍须通过逐阶段校验。本次剥离只做了
-离线测试，没有新增真实录屏资格验证。
 
 录制证据校验器从最终编码视频中提取帧，检查画面不是纯黑、时间戳和停留时长，并保守
 比较它与实时来源图片的相似度。各阶段的 `recording_time_observations` 是录制器提供的
@@ -856,8 +842,8 @@ attachments/evidence/screenshots/03-final-impact.png
 
 它会重新计算截图哈希和尺寸，并要求截图同时登记在 `verification-evidence.json`、
 `attachments/reviewer-evidence-index.json` 和附件清单中。严格的
-`recording-evidence.json` 记录身份、媒体、复现结果、OBS 来源和窗口、检查点、登记
-关系及归档就绪状态。
+`recording-evidence.json` 记录身份、媒体、复现结果、采集来源和窗口、检查点、登记
+关系及归档就绪状态。本体仍可读取历史 OBS 元数据：v1 schema 保留 `obs` 字段，用于核对来源和窗口身份。
 
 `--finalize` 必须同时给出 `--checkpoint-dir`，并执行完整的录制时校验：在授予提升
 权限前，重新计算实时检查点与最终帧之间的关系。之后不提供检查点目录的调用明确属于

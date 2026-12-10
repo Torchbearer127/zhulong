@@ -1049,29 +1049,21 @@ PoC input, and script execution in the video itself; updating only the DOCX
 does not satisfy that feedback. This platform-neutral review checklist adds no
 hard-failure condition and does not require recording for ordinary delivery.
 
-Desktop capture is owned by the separate `zhulong-record-bundle` skill. Invoke
-it explicitly, naming the existing core source or installed skill root:
-
-```bash
-python3 <recording-skill>/scripts/auto_record_bundle.py confirmed/<slug> \
-  --zhulong-root <zhulong-root> \
-  --repo-root . \
-  --mode record \
-  --engine docker
-```
+For desktop recording, explicitly invoke the separate `zhulong-record-bundle`
+skill with `--zhulong-root` pointing to the core source or installed skill.
+The recorder uses capture-helper to capture its own window.
 
 The core does not control OBS or Terminal, install the recording skill, or
 delegate automatically. Ordinary delivery does not require it. The old core
 `scripts/auto_record_bundle.py` only reports this move and exits nonzero except
-for help; it does not read bundles or create staging. Historical materials and
-OBS metadata remain supported by the unchanged core identity and validators.
+for help; it does not read bundles or create staging.
 
 The separate recorder resolves canonical identity from bundle-local `findings.json`,
 `validity-review.json`, `verification-evidence.json`, and source-bound contract
 material. It requires the generated root helper's
 `identity`, `code_or_trigger_context`, and `final_impact` checkpoint protocol.
 The helper writes events only into a recorder-owned temporary directory; the
-adapter verifies the OBS source/window, captures live checkpoint images outside
+recorder verifies the source and window, captures live checkpoint images outside
 the bundle, and acknowledges each event. A helper without this protocol fails
 closed in recording mode. When recording variables are absent, ordinary replay
 does not wait for an acknowledgement. Acknowledgements are parsed as JSON
@@ -1079,15 +1071,6 @@ semantics, not compact-text fragments: the helper requires an ordinary,
 recorder-owned ack file whose object has the exact protocol version, `ack`
 status, stage, integer sequence, and expected marker. Pretty or compact JSON,
 whitespace, and key order do not change that protocol.
-
-The separate recorder creates its own Terminal before binding the exact native
-OBS window item and reading it back. It does not stop an existing recording.
-After stopping its own recording it collects metadata, restores only its own
-window-setting edit if the current value still matches, and checks restoration
-before validating or promoting artifacts. Later user changes are not overwritten.
-An idle black prompt is not blocked by a preview-brightness preflight; final
-encoded-stage checks remain required. This extraction has only offline test
-coverage, not a new live-recording qualification.
 
 The recording validator extracts frames from the final encoded video, checks
 non-black content, timestamps/holds, and conservative similarity to the live
@@ -1104,8 +1087,9 @@ attachments/evidence/screenshots/03-final-impact.png
 It recomputes screenshot hashes/dimensions and requires registration in
 `verification-evidence.json`, `attachments/reviewer-evidence-index.json`, and
 the attachment inventory. The final `recording-evidence.json` is strict and
-records identity, media, replay, OBS/window, checkpoint, registration, and
-archive-readiness fields.
+records identity, media, replay, capture source and window, checkpoints,
+registration, and archive readiness. The core still reads historical OBS metadata:
+schema v1 retains the `obs` field for source and window identity.
 
 `--finalize` requires `--checkpoint-dir` and performs full recording-time
 validation: it recomputes the live-checkpoint/final-frame relationship before

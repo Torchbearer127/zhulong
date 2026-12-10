@@ -130,8 +130,8 @@ skill 提示词不能代替工具权限控制。只在明确授权的目标和�
 独立创建工作区和准备本地仓库的入口也保留失败诊断。
 无法推导建议时，启动器会明确显示 `guidance unavailable` 并保留诊断，
 不改变权威门禁和原有启动退出语义。
-使用 `--verbose` 或 `--prompt-runtime-pid-review` 时，还会显示当前会话协作进程的
-PID。不得将这些进程当作陈旧残留终止；PID 复核不会向进程发送信号。
+在 Claude Code 宿主模式下，`--verbose` 或 `--prompt-runtime-pid-review` 会显示 OMC
+检查发现的当前会话协作进程 PID。不得将这些进程当作陈旧残留终止；PID 复核不会向进程发送信号。
 
 从远程仓库开始：
 
@@ -166,7 +166,7 @@ bash scripts/zhulong_audit.sh --source https://github.com/owner/repo --json
 在终端显示可疑的多 Agent 工作进程，供人工复核：
 
 ```bash
-bash scripts/zhulong_audit.sh --repo-root /path/to/repo --prompt-runtime-pid-review
+bash scripts/zhulong_audit.sh --repo-root /path/to/repo --host claude-code --prompt-runtime-pid-review
 ```
 
 *注意：此选项仅打印复核信息，不会自动清理或终止进程。*
@@ -177,6 +177,7 @@ bash scripts/zhulong_audit.sh --repo-root /path/to/repo --prompt-runtime-pid-rev
 | --- | --- | --- |
 | `--source VALUE` | 从 URL、本地路径或 `owner/repo` 简写开始。 | 与 `--repo-root` 二选一，不能同时使用。 |
 | `--repo-root DIR` | 从已有本地仓库开始。 | 与 `--source` 二选一，不能同时使用。 |
+| `--host HOST` | 选择 `claude-code`、`codex`、`dsh` 或 `generic`。 | 优先于 `ZHULONG_HOST`；未指定宿主或值未知时使用 `generic`。仅 `claude-code` 执行 OMC 只读检查。 |
 | `--workspace-root DIR` | 将远程仓库克隆到指定目录。 | 默认是当前目录。 |
 | `--workspace-name NAME` | 指定审计工作区的名称。 | 默认格式为 `security-research-YYYYMMDD-HHMMSS`。 |
 | `--output-language LANG` | 报告产物语言（zh-CN / en-US）。 | 请使用表中列出的语言代码。 |
