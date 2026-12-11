@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.8.0
+
+### English
+
+- Startup shows the workspace status and next step. Source review can continue without Docker; dynamic verification still requires Docker. Only the Claude Code host mode runs the read-only OMC check.
+- New and refreshed workspaces include the dependencies for their bundled commands. The regression workflow tests the source and temporary Claude and Codex installations on Ubuntu and macOS.
+- When a recording ZIP is supplied, the core checks the bundle directory and ZIP for known Office temporary files and macOS metadata without deleting files. Desktop capture remains in the separate recording skill. Archive components have been tested; the recorder's production `--package` path still awaits end-to-end acceptance.
+
+### 简体中文
+
+- 启动时显示工作区状态和下一步。docker 不可用时仍可梳理源码，动态验证仍需 docker。只有 Claude Code 宿主模式执行 OMC 只读检查。
+- 新建或刷新工作区时会一并复制内置命令所需的依赖。回归工作流在 Ubuntu 和 macOS 上测试源码及临时安装的 Claude 和 Codex skill。
+- 提供录制 ZIP 时，本体检查包目录和 ZIP 中是否含有已知的 Office 临时文件或 macOS 元数据，不会删除文件。桌面录制仍由独立录屏 skill 负责。归档组件已通过测试；录制器的生产 `--package` 路径仍待端到端验收。
+
 ## 0.7.0
 
 ### English
