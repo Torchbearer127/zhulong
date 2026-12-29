@@ -202,8 +202,9 @@ class ProvisioningTests(unittest.TestCase):
                 if key.startswith(("vulnerability_name", "vuln_type")):
                     del finding[key]
             finding.update(report_language="en-US", vulnerability_name="Path Traversal", vuln_type="Path Traversal")
+            finding["reproduction"][2]["commands"].insert(0, "docker compose -f docker-compose.yml -f attachments/docker/docker-compose.attacker.yml up --build -d attacker")
             findings_path.write_text(json.dumps(findings))
-            (repo / "docker/docker-compose.attacker.yml").write_text("services:\n  attacker:\n    image: alpine@sha256:" + "a" * 64 + "\n")
+            (repo / "docker/docker-compose.attacker.yml").write_text("services:\n  attacker:\n    image: alpine@sha256:" + "a" * 64 + "\n    healthcheck:\n      test: [CMD, /bin/true]\n")
             build = [sys.executable, str(plugin / "scripts/build_confirmed_bundle.py"), "--repo-root", str(repo), "--workspace-dir", str(workspace), "--contract", str(contract), "--language", "en-US"]
             result = subprocess.run(build, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -324,9 +325,10 @@ class ProvisioningTests(unittest.TestCase):
             Image.new("RGB", (160, 80), "white").save(repo / "evidence/input.png")
             finding["attachments"].extend([{"path": "evidence/input.txt", "purpose": "原始输入测试文本"}, {"path": "evidence/input.png", "purpose": "独立合成测试图片"}])
             finding["original_input"] = {"text_path": "evidence/input.txt", "screenshot_path": "evidence/input.png", "title": "PoC 原始输入", "description": "此图片仅验证交付格式，不是真实漏洞截图。", "caption": "图 1：原始输入测试图片"}
+            finding["reproduction"][2]["commands"].insert(0, "docker compose -f docker-compose.yml -f attachments/docker/docker-compose.attacker.yml up --build -d attacker")
             findings_path.write_text(json.dumps(findings, ensure_ascii=False))
             # Pin the delivered attacker service. No image is pulled or executed.
-            (repo / "docker/docker-compose.attacker.yml").write_text("services:\n  attacker:\n    image: alpine@sha256:" + "a" * 64 + "\n")
+            (repo / "docker/docker-compose.attacker.yml").write_text("services:\n  attacker:\n    image: alpine@sha256:" + "a" * 64 + "\n    healthcheck:\n      test: [CMD, /bin/true]\n")
             command = [sys.executable, str(plugin / "scripts/build_confirmed_bundle.py"), "--repo-root", str(repo), "--workspace-dir", str(workspace), "--contract", str(contract), "--language", "zh-CN"]
             result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -357,7 +359,7 @@ class ProvisioningTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(generated_validator), *command[2:], "--require-original-input", "--require-standalone-replay"], env=independent_env, cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             compose = bundle / "attachments/docker/docker-compose.attacker.yml"
-            compose.write_text("services:\n  attacker:\n    image: alpine:3.20\n")
+            compose.write_text("services:\n  attacker:\n    image: alpine:3.20\n    healthcheck:\n      test: [CMD, /bin/true]\n")
             result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run(command + ["--require-standalone-replay"], env=env, capture_output=True, text=True)

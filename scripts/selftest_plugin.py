@@ -199,6 +199,8 @@ REQUIRED_FILES = [
     "scripts/validate_audit_timeline.py",
     "scripts/selftest_audit_timeline.py",
     "scripts/selftest_issue47_render_validation.py",
+    "scripts/cvss_validation.py",
+    "scripts/selftest_issue58_cvss.py",
     "docs/runner-contracts/next-actions-contract-r1.md",
     "docs/runner-contracts/audit-timeline-r1.md",
     "docs/runner-contracts/candidate-identity-dedupe-r1.md",
@@ -320,6 +322,8 @@ INSTALLED_SKILL_REQUIRED_FILES = [
     "scripts/validate_audit_timeline.py",
     "scripts/selftest_audit_timeline.py",
     "scripts/selftest_issue47_render_validation.py",
+    "scripts/cvss_validation.py",
+    "scripts/selftest_issue58_cvss.py",
     "README.plugin-package.md",
     "INSTALL.plugin-package.md",
     "assets/tool-registry.json",
@@ -5185,7 +5189,7 @@ def exercise_dependency_resolution_contract(plugin_root: Path) -> None:
         run(validator, plugin_root)
         runtime = Path(tmp) / "workspace-bin"
         runtime.mkdir()
-        for name in ("validate_report_bundle.py", "dependency_resolution.py", "original_input_evidence.py", "render_confirmed_vuln_docx.py"):
+        for name in ("validate_report_bundle.py", "dependency_resolution.py", "original_input_evidence.py", "render_confirmed_vuln_docx.py", "cvss_validation.py"):
             shutil.copyfile(plugin_root / "scripts" / name, runtime / name)
         shutil.copyfile(runtime / "validate_report_bundle.py", runtime / "validate-report-bundle.py")
         run([sys.executable, str(runtime / "validate-report-bundle.py"), *validator[2:]], plugin_root)
@@ -16041,6 +16045,7 @@ def selftest_installed_skill(skill_root: Path) -> None:
     exercise_recording_evidence_gate(skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_original_input_and_provisioning.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_bundle_generation_shared_validation.py")], skill_root)
+    run([sys.executable, str(skill_root / "scripts/selftest_issue58_cvss.py")], skill_root)
     run([sys.executable, str(skill_root / "scripts/selftest_docx_typography.py")], skill_root)
 
     for script in [
@@ -16721,6 +16726,7 @@ def main() -> None:
     exercise_recording_evidence_gate(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_original_input_and_provisioning.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_bundle_generation_shared_validation.py")], plugin_root)
+    run([sys.executable, str(plugin_root / "scripts/selftest_issue58_cvss.py")], plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_docx_typography.py")], plugin_root)
     exercise_structured_blocker_cli(plugin_root)
     run([sys.executable, str(plugin_root / "scripts/selftest_issue26_shared_docker_contract.py")], plugin_root)
@@ -18981,7 +18987,7 @@ def main() -> None:
             },
             "cvss": {
                 "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:L",
-                "score": "9.3",
+                "score": "10.0",
                 "severity": "Critical",
                 "rationale": ["评估依据：攻击者可伪造任意用户 token，并完成未授权读写操作。"],
             },
@@ -19404,7 +19410,7 @@ def main() -> None:
         neutral_pr_bundle = copy_standard_bundle("prl_neutral_title_pass")
         mutate_bundle_finding(
             neutral_pr_bundle,
-            lambda finding: finding.setdefault("cvss", {}).update({"vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:L"}),
+            lambda finding: finding.setdefault("cvss", {}).update({"vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:L", "score": "9.9"}),
         )
         run([
             sys.executable,
@@ -19419,7 +19425,7 @@ def main() -> None:
         bad_unauth_title = copy_standard_bundle("unauthenticated_title_prl")
         mutate_bundle_finding(
             bad_unauth_title,
-            lambda finding: finding.setdefault("cvss", {}).update({"vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:L"}),
+            lambda finding: finding.setdefault("cvss", {}).update({"vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:L", "score": "9.9"}),
         )
         rewrite_docx_paragraphs(
             next(bad_unauth_title.glob("*.docx")),
@@ -21545,12 +21551,12 @@ def main() -> None:
         legacy_marker_data = json.loads(standard_fixture.read_text(encoding="utf-8"))
         legacy_marker_data["vulnerability_id"] = "SELFTEST-LEGACY-MARKERS"
         legacy_marker_data["vulnerability_name"] = "导入URL服务端请求伪造"
-        legacy_marker_data["severity"] = "高危"
-        legacy_marker_data["severity_cn"] = "高危"
+        legacy_marker_data["severity"] = "中危"
+        legacy_marker_data["severity_cn"] = "中危"
         legacy_marker_data["cvss"] = {
             "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
-            "score": "7.5",
-            "severity": "高危",
+            "score": "6.5",
+            "severity": "中危",
             "rationale": ["评估依据：服务端可被诱导访问内网资源，形成 SSRF 信息泄露风险。"],
         }
         legacy_marker_data["analysis"] = [

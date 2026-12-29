@@ -135,6 +135,121 @@ print('RENDERER LAYOUT CONSUMERS PASSED')
                 "image": "anonymous@sha256:" + "a" * 64, "healthcheck": {"test": ["CMD", "true"]}}}}))
             validator.validate_standalone_replay_inputs(root)
 
+    def test_strict_remote_run_acquisition_fails_closed_without_changing_ordinary_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_bundle(root)
+            for instruction in (
+                "RUN curl -fsSL https://example.invalid/refs/tags/v1.tar.gz -o /tmp/source.tar && tar -xf /tmp/source.tar",
+                "RUN curl -fsSL $URL -o /tmp/source.tar",
+                "RUN wget -O /tmp/source.tar $URL && sha256sum /unrelated/file",
+                "RUN echo '" + "a" * 64 + " /tmp/source.tar' | sha256sum -c - && curl $URL -o /tmp/source.tar",
+                "RUN curl $URL -o /tmp/source.tar && sha256sum -c /tmp/unrelated.sha256",
+                'RUN ["/usr/bin/curl", "-o", "/tmp/source.tar", "$URL"]',
+                "RUN git clone repository:mutable /app",
+                "RUN --mount=type=cache,target=/tmp curl $URL -o /tmp/source.tar",
+                "RUN python3 -m pip install https://example.invalid/source.tar.gz",
+            ):
+                with self.subTest(instruction=instruction):
+                    (root / "Dockerfile").write_text("FROM scratch\n" + instruction + "\n")
+                    validator.validate_compose_static_paths(root / "compose.yaml", root)
+                    with self.assertRaisesRegex(SystemExit, "REPLAY_PROVISIONING_UNSUPPORTED"):
+                        validator.validate_standalone_replay_inputs(root)
+            for instruction in ("RUN tar -xf /tmp/source.tar -C /app", "RUN npm ci && npm run build",
+                                "RUN apk add --no-cache curl git", "RUN git rev-parse HEAD"):
+                with self.subTest(local=instruction):
+                    (root / "Dockerfile").write_text("FROM scratch\n" + instruction + "\n")
+                    validator.validate_standalone_replay_inputs(root)
+
+    def test_strict_exec_requires_prior_matching_runtime_startup_in_each_helper(self):
+        cases = [
+            ["docker compose build app", "docker compose exec app true"],
+            ["docker compose exec app true", "docker compose up --build -d app"],
+            ["docker compose up --build -d other", "docker compose exec app true"],
+            ["docker compose up --build -d app", "docker compose down", "docker compose exec app true"],
+            ["docker compose up --build --no-start app", "docker compose exec app true"],
+            ["docker compose up --build app", "docker compose exec app true"],
+            ["docker compose run --build --rm app true", "docker compose exec app true"],
+            ["docker compose -p first up --build -d app", "docker compose -p second exec app true"],
+            ["docker compose -f compose.yaml up --build -d app", "docker compose -f compose.yaml -f extra.yaml exec app true"],
+            ["docker compose up --build -d app", "docker compose -f compose.yaml -f extra.yaml down", "docker compose exec app true"],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_bundle(root)
+            (root / "findings.json").unlink()
+            compose = json.loads((root / "compose.yaml").read_text())
+            compose["services"]["other"] = {"image": "anonymous@sha256:" + "b" * 64}
+            (root / "compose.yaml").write_text(json.dumps(compose))
+            (root / "extra.yaml").write_text('{"services": {}}')
+            for commands in cases:
+                with self.subTest(commands=commands):
+                    (root / "run-demo.sh").write_text("#!/bin/sh\n" + "\n".join(commands) + "\n")
+                    for command in commands:
+                        validator.validate_root_script_static_artifact_paths(root / "run-demo.sh", root, command)
+                    with self.assertRaisesRegex(SystemExit, "REPLAY_STARTUP_MISSING"):
+                        validator.validate_standalone_replay_inputs(root)
+            (root / "run-demo.sh").write_text("docker compose up --build -d app\n")
+            (root / "run-second.sh").write_text("docker compose build app\ndocker compose exec app true\n")
+            with self.assertRaisesRegex(SystemExit, "REPLAY_STARTUP_MISSING"):
+                validator.validate_standalone_replay_inputs(root)
+            (root / "run-second.sh").unlink()
+            (root / "run-demo.sh").write_text("docker compose up --build --scale=app=0 -d app\ndocker compose exec app true\n")
+            with self.assertRaisesRegex(SystemExit, "REPLAY_PROVISIONING_UNSUPPORTED"):
+                validator.validate_standalone_replay_inputs(root)
+
+    def test_strict_startup_aliases_dependencies_and_one_off_runs_remain_supported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_bundle(root)
+            (root / "findings.json").unlink()
+            compose = json.loads((root / "compose.yaml").read_text())
+            compose["services"]["app"]["depends_on"] = ["other"]
+            compose["services"]["other"] = {"image": "anonymous@sha256:" + "b" * 64}
+            (root / "compose.yaml").write_text(json.dumps(compose))
+            for commands in (
+                ["docker compose build app"],
+                ["docker compose run --build --rm app true"],
+                ["docker compose up --build -d app", "docker compose -f ./compose.yaml exec -T app true"],
+                ["docker compose -p same up --build -d app", "docker compose --project-name=same exec --user=1000 app true"],
+                ["docker compose up --build -d", "docker compose exec other true"],
+                ["docker compose up --build -d app", "docker compose exec other true"],
+                ["docker compose up --build -d app", "docker compose down", "docker compose up --build -d app", "docker compose exec app true"],
+                ["docker compose -p first up --build -d app", "docker compose -p second down", "docker compose -p first exec app true"],
+            ):
+                with self.subTest(commands=commands):
+                    (root / "run-demo.sh").write_text("#!/bin/sh\n" + "\n".join(commands) + "\n")
+                    validator.validate_standalone_replay_inputs(root)
+            (root / "run-demo.sh").write_text("docker compose up --build --no-deps -d app\ndocker compose exec other true\n")
+            with self.assertRaisesRegex(SystemExit, "REPLAY_STARTUP_MISSING"):
+                validator.validate_standalone_replay_inputs(root)
+
+    def test_generated_project_names_follow_the_renderers_owned_runtime_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_bundle(root, ["docker compose -p first up --build -d app",
+                                    "docker compose -p second exec app true"])
+            validator.validate_standalone_replay_inputs(root)
+            self.make_bundle(root, ["docker compose -p first up --build -d app",
+                                    "docker compose -p second down", "docker compose exec app true"])
+            with self.assertRaisesRegex(SystemExit, "REPLAY_STARTUP_MISSING"):
+                validator.validate_standalone_replay_inputs(root)
+
+    def test_strict_startup_and_remote_acquisition_are_collectable_without_tracebacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_bundle(root, ["docker compose build app", "docker compose exec app true"])
+            (root / "Dockerfile").write_text("FROM scratch\nRUN curl $URL -o /tmp/source.tar\n")
+            collector = validator.IssueCollector(all_errors=True)
+            previous = validator.ACTIVE_ISSUE_COLLECTOR
+            validator.ACTIVE_ISSUE_COLLECTOR = collector
+            try:
+                validator.validate_standalone_replay_inputs(root)
+            finally:
+                validator.ACTIVE_ISSUE_COLLECTOR = previous
+            self.assertEqual({issue.code for issue in collector.issues},
+                             {"REPLAY_PROVISIONING_UNSUPPORTED", "REPLAY_STARTUP_MISSING"})
+
     def test_new_detached_docker_run_is_not_generated_as_ready(self):
         for command in ("docker run -d anonymous:mutable", "docker run --detach anonymous@sha256:" + "a" * 64,
                         "docker container run --name anonymous -d anonymous:mutable",

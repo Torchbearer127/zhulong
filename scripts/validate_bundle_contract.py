@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from cvss_validation import CVSSValidationError, validate_cvss_base
+
 try:
     import yaml
 except ModuleNotFoundError:  # pragma: no cover - exercised as a fail-closed runtime error
@@ -658,18 +660,15 @@ def check_impact_and_validity(contract: dict[str, Any], refs: dict[str, dict[str
     check_required_string(review, "rationale", "validity_review", issues, "IMPACT_CLAIM_UNSUPPORTED")
     if not check_nonempty_string_list(review.get("stronger_impacts_not_claimed")):
         issues.add("IMPACT_CLAIM_UNSUPPORTED", "validity_review.stronger_impacts_not_claimed", "Validity review must disclose unsupported stronger impacts.", "List stronger impacts that the evidence does not support.")
-    cvss = as_mapping(review.get("cvss"))
-    if cvss:
-        version = str(cvss.get("version") or "").strip()
-        vector = str(cvss.get("vector") or "").strip()
+    if "cvss" in review:
         try:
-            score = float(cvss.get("score"))
-        except (TypeError, ValueError):
-            score = -1.0
-        prefix = "CVSS:4.0/" if version == "4.0" else "CVSS:3.1/" if version == "3.1" else ""
-        low, high = CVSS_SEVERITY_RANGES.get(final_severity, (-1.0, -1.0))
-        if not prefix or not vector.startswith(prefix) or not (low <= score <= high):
-            issues.add("SEVERITY_EVIDENCE_MISMATCH", "validity_review.cvss", "CVSS version/vector/score does not match final severity.", "Use CVSS 4.0 or 3.1 and a score consistent with the evidence-bounded final severity.")
+            score = validate_cvss_base(review["cvss"], require_version=True)
+        except CVSSValidationError as exc:
+            issues.add(exc.code, "validity_review.cvss", str(exc), "Review the vector and declared base score; do not change the human verdict automatically.")
+        else:
+            low, high = CVSS_SEVERITY_RANGES.get(final_severity, (-1.0, -1.0))
+            if not low <= score <= high:
+                issues.add("SEVERITY_EVIDENCE_MISMATCH", "validity_review.cvss", "CVSS base score does not match final severity.", "Use a score consistent with the evidence-bounded final severity.")
 
 
 def check_final_path(contract: dict[str, Any], workspace_dir: Path, issues: IssueCollector) -> None:

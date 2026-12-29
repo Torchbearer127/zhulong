@@ -2589,7 +2589,7 @@ def render_cvss_paragraph(cvss: dict[str, Any], language: str) -> str:
         ),
     ]
     for label, value in mapping:
-        if value:
+        if value is not None and value != "":
             lines.append(format_kv(language, label, value))
     return "\n".join(lines) if lines else ("CVSS details are not provided yet." if language == "en-US" else "CVSS 信息待补充。")
 
@@ -3241,7 +3241,10 @@ def transform_legacy_finding(finding: dict[str, Any], defaults: dict[str, Any] |
         "vuln_type": vuln_type,
         "severity_cn": severity_cn,
     }, language)
-    cvss_score = str(finding.get("cvss4_score") or finding.get("cvss_score") or "").strip() or ("TBD" if language == "en-US" else "待补充")
+    score = finding.get("cvss4_score")
+    if score is None or score == "":
+        score = finding.get("cvss_score")
+    cvss_score = (str(score).strip() if score is not None else "") or ("TBD" if language == "en-US" else "待补充")
     raw_vector = str(finding.get("cvss4_vector") or finding.get("cvss_vector") or "").strip()
     if raw_vector.startswith("CVSS:4.0/") or raw_vector.startswith("CVSS:3.1/"):
         cvss_vector = raw_vector

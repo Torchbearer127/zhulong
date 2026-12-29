@@ -16,9 +16,12 @@ import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Iterable
+
+from cvss_validation import CVSSValidationError, validate_cvss_base
 
 try:
     from docx import Document
@@ -956,11 +959,15 @@ COLLECTABLE_ISSUE_CODES = {
     "DEPLOYMENT_PREREQUISITE_OMITTED",
     "BUG_CLASS_EVIDENCE_MISMATCH",
     "SEVERITY_EVIDENCE_MISMATCH",
+    "CVSS_INVALID",
+    "CVSS_SCORE_MISMATCH",
+    "CVSS_DEPENDENCY_MISSING",
     "VALIDITY_VERDICT_NOT_PROMOTABLE",
     "SOURCE_BINDING_MISSING",
     "SOURCE_REF_MISMATCH",
     "BUILD_MANIFEST_INVALID",
     "REPLAY_PROVISIONING_UNSUPPORTED",
+    "REPLAY_STARTUP_MISSING",
 }
 COPIED_REPLAY_SOURCE_KINDS = {"copied_successful_transcript", "historical_successful_transcript"}
 BUILD_MANIFEST_LEGACY_PATH_FIELDS = (
@@ -2912,6 +2919,14 @@ def validate_runtime_scope(
         )
 
 
+def finding_cvss_score(finding: dict[str, object]) -> object:
+    cvss = finding.get("cvss")
+    if isinstance(cvss, dict):
+        return cvss.get("score")
+    score = finding.get("cvss4_score")
+    return finding.get("cvss_score") if score is None or score == "" else score
+
+
 def validate_severity_consistency(
     bundle_dir: Path,
     docx_path: Path,
@@ -2919,11 +2934,20 @@ def validate_severity_consistency(
     language: str,
 ) -> None:
     cvss = finding.get("cvss")
+    score = finding_cvss_score(finding)
+    declaration = cvss
+    if "cvss" not in finding:
+        vector = cvss_vector_from_finding(finding)
+        declaration = {"vector": vector, "score": score} if vector or score is not None else None
+    if "cvss" in finding or declaration is not None:
+        try:
+            validate_cvss_base(declaration)
+        except CVSSValidationError as exc:
+            fail(str(exc), code=exc.code, path="findings.json.cvss")
+    score_text = str(score).strip() if score is not None else ""
     if isinstance(cvss, dict):
-        score_text = str(cvss.get("score") or "").strip()
         severity_text = str(cvss.get("severity") or "").strip()
     else:
-        score_text = str(finding.get("cvss4_score") or finding.get("cvss_score") or "").strip()
         severity_text = str(finding.get("severity_cn") if language == "zh-CN" else finding.get("severity") or "").strip()
     if not score_text and not severity_text:
         return
@@ -3864,10 +3888,8 @@ def validate_report_body_severity_consistency(
     finding: dict[str, object],
     language: str,
 ) -> None:
-    cvss = finding.get("cvss")
-    score_text = str(cvss.get("score") or "").strip() if isinstance(cvss, dict) else str(
-        finding.get("cvss4_score") or finding.get("cvss_score") or ""
-    ).strip()
+    score = finding_cvss_score(finding)
+    score_text = str(score).strip() if score is not None else ""
     if not score_text:
         return
     expected = severity_label_from_score(score_text, language)
@@ -4463,12 +4485,33 @@ def load_json_object(path: Path, label: str, *, code: str) -> dict[str, object]:
     return data
 
 
+def validate_docx_cvss(lines: list[str], language: str, declaration: dict) -> None:
+    """Only the report's single risk assessment declares the official score."""
+    heading = "漏洞危险性评估" if language == "zh-CN" else "Risk Assessment"
+    text = section_text(lines, heading, ZH_HEADINGS if language == "zh-CN" else EN_HEADINGS)
+    vectors = re.findall(
+        r"^CVSS[ \t]+(3\.1|4\.0)[ \t]*(?:向量|Vector)[ \t]*[:：][ \t]*(.*)$",
+        text, re.MULTILINE | re.IGNORECASE,
+    )
+    scores = re.findall(r"^(?:基础评分|Base Score)[ \t]*[:：][ \t]*(.*)$", text, re.MULTILINE | re.IGNORECASE)
+    if (
+        lines.count(heading) != 1 or len(vectors) != 1 or vectors[0][0] != declaration["version"]
+        or vectors[0][1].strip() != declaration["vector"]
+        or len(scores) != 1 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", scores[0].strip())
+        or Decimal(scores[0]) != Decimal(str(declaration["score"]))
+    ):
+        fail("DOCX CVSS vector or base score differs from the validated review.", code="CVSS_SCORE_MISMATCH", path="report.cvss")
+
+
 def validate_source_bound_validity_material(
     bundle_dir: Path,
     finding: dict[str, object] | None,
     evidence: dict[str, object],
     reviewer_index: dict[str, object] | None,
     docx_text_value: str,
+    *,
+    prose_lines: list[str],
+    language: str,
 ) -> None:
     manifest_path = bundle_dir / "bundle-build-manifest.json"
     manifest = load_json_object(manifest_path, "bundle-build-manifest.json", code="SOURCE_BINDING_MISSING") if manifest_path.is_file() else {}
@@ -4564,6 +4607,13 @@ def validate_source_bound_validity_material(
         fail("final CWE differs between validity review and findings.json", code="BUG_CLASS_EVIDENCE_MISMATCH", path="findings.json.cwe")
     review_cvss = review.get("cvss")
     finding_cvss = finding.get("cvss")
+    if "cvss" in review:
+        try:
+            validate_cvss_base(review_cvss, require_version=True)
+        except CVSSValidationError as exc:
+            fail(str(exc), code=exc.code, path="validity-review.json.validity_review.cvss")
+        else:
+            validate_docx_cvss(prose_lines, language, review_cvss)
     if isinstance(review_cvss, dict):
         if not isinstance(finding_cvss, dict):
             fail("validity review CVSS is missing from findings.json", code="SEVERITY_EVIDENCE_MISMATCH", path="findings.json.cvss")
@@ -5340,7 +5390,8 @@ def replay_compose_commands(line: str) -> list[list[str]]:
     return []
 
 
-def qualify_literal_replay_command(bundle_dir: Path, command: str, *, generated: bool = False) -> int:
+def qualify_literal_replay_command(bundle_dir: Path, command: str, *, generated: bool = False,
+                                   runtime: dict | None = None) -> int:
     # This is a positive lexical grammar, not a shell-keyword deny list. Quotes
     # may group literal words, but expansion, operators and continuations cannot.
     word = r"[A-Za-z0-9_./:@=,+% -]+"
@@ -5356,6 +5407,10 @@ def qualify_literal_replay_command(bundle_dir: Path, command: str, *, generated:
     else:
         fail("REPLAY_PROVISIONING_UNSUPPORTED: only direct literal Compose commands qualify", code="REPLAY_PROVISIONING_UNSUPPORTED")
         return 0
+    if generated:
+        # The byte-matched helper owns its project name and removes declared -p.
+        normalized = shlex.split(load_renderer_module().replay_project_command(command))
+        tokens = normalized[2:] if normalized[:2] == ["docker", "compose"] else normalized[1:]
     index = 0
     while index < len(tokens) and tokens[index].startswith("-"):
         index += 2 if tokens[index] in {"-f", "--file", "-p", "--project-name"} else 1
@@ -5375,7 +5430,7 @@ def qualify_literal_replay_command(bundle_dir: Path, command: str, *, generated:
             fail("REPLAY_PROVISIONING_UNPINNED: build-backed startup must explicitly use --build instead of disabling build", code="REPLAY_PROVISIONING_UNPINNED")
         elif "--build" not in run_flags:
             tokens = tokens[:index + 1] + ["--build"] + tokens[index + 1:]
-    validate_replay_compose_inputs(bundle_dir, tokens, require_standalone=True)
+    validate_replay_compose_inputs(bundle_dir, tokens, require_standalone=True, runtime=runtime, owned_project=generated)
     return int(verb in {"up", "run", "build"})
 
 
@@ -5396,6 +5451,7 @@ def validate_standalone_replay_inputs(bundle_dir: Path) -> None:
             return
     commands = 0
     for script in sorted(bundle_dir.glob("*.sh")):
+        runtime: dict = {}
         replay_input_path(bundle_dir, bundle_dir, script.name)
         try:
             text = script.read_bytes().decode("utf-8")
@@ -5427,14 +5483,14 @@ def validate_standalone_replay_inputs(bundle_dir: Path) -> None:
             for step in finding.get("reproduction", []):
                 if isinstance(step, dict):
                     for command in ensure_list(step.get("commands") or step.get("command")):
-                        commands += qualify_literal_replay_command(bundle_dir, command, generated=True)
+                        commands += qualify_literal_replay_command(bundle_dir, command, generated=True, runtime=runtime)
         else:
             for number, line in enumerate(text.split("\n"), 1):
                 if not line.strip() or line.lstrip().startswith("#") or line == "set -eu":
                     if line.startswith("#!") and (number != 1 or line != "#!/bin/sh"):
                         fail("REPLAY_PROVISIONING_UNSUPPORTED: only #!/bin/sh is supported", code="REPLAY_PROVISIONING_UNSUPPORTED")
                     continue
-                commands += qualify_literal_replay_command(bundle_dir, line)
+                commands += qualify_literal_replay_command(bundle_dir, line, runtime=runtime)
     if not commands:
         fail("REPLAY_PROVISIONING_UNSUPPORTED: no supported literal Compose provisioning command", code="REPLAY_PROVISIONING_UNSUPPORTED")
 
@@ -5502,20 +5558,25 @@ def load_replay_compose(compose_file: Path) -> dict:
     return data
 
 
-def validate_replay_compose_inputs(bundle_dir: Path, tokens: list[str], *, require_standalone: bool = False) -> None:
+def validate_replay_compose_inputs(bundle_dir: Path, tokens: list[str], *, require_standalone: bool = False,
+                                   runtime: dict | None = None, owned_project: bool = False) -> None:
     if require_standalone and any(re.search(r"[;&|`<>]|\$\(", token) for token in tokens):
         fail("REPLAY_PROVISIONING_UNSUPPORTED: shell operators are outside literal Compose qualification", code="REPLAY_PROVISIONING_UNSUPPORTED")
     if tokens[:1] and tokens[0] in {"version", "help", "ls", "--help", "--version", "-h"}:
         return
     files = []
+    project_name = None
     index = 0
     while index < len(tokens) and tokens[index].startswith("-"):
         option = tokens[index]
         if option in {"-f", "--file", "-p", "--project-name"} and index + 1 < len(tokens):
             if option in {"-f", "--file"}:
                 files.append(tokens[index + 1])
+            else:
+                project_name = tokens[index + 1]
             index += 2
         elif option.startswith("--project-name=") and option.split("=", 1)[1]:
+            project_name = option.split("=", 1)[1]
             index += 1
         elif option.startswith("--file="):
             files.append(option.split("=", 1)[1])
@@ -5533,10 +5594,13 @@ def validate_replay_compose_inputs(bundle_dir: Path, tokens: list[str], *, requi
             return
     services = {}
     compose_paths = []
+    declared_name = None
     for name in files:
         compose = replay_input_path(bundle_dir, bundle_dir, name)
         compose_paths.append(compose)
         data = load_replay_compose(compose)
+        if "name" in data:
+            declared_name = data["name"]
         if require_standalone:
             if set(data) - {"services", "networks", "volumes", "name", "version"}:
                 fail("REPLAY_PROVISIONING_UNSUPPORTED: unsupported Compose top-level fields", code="REPLAY_PROVISIONING_UNSUPPORTED")
@@ -5637,6 +5701,69 @@ def validate_replay_compose_inputs(bundle_dir: Path, tokens: list[str], *, requi
                           (isinstance(test, list) and len(test) >= 2 and test[0] in {"CMD", "CMD-SHELL"}))
             if not valid_test or health.get("disable"):
                 fail("REPLAY_HEALTHCHECK_MISSING: started services require an explicit healthcheck", code="REPLAY_HEALTHCHECK_MISSING")
+    if require_standalone and runtime is not None:
+        # Static ordering only: no daemon lookup and no state shared by helpers.
+        context = (tuple(str(path.resolve()) for path in compose_paths),
+                   "<renderer-owned>" if owned_project else str(
+                       project_name if project_name is not None else declared_name or compose_paths[0].parent.name))
+        running = runtime.setdefault(context, set())
+        verb = tokens[index]
+        if verb == "down":
+            for key, started in runtime.items():
+                if key[1] == context[1]:
+                    started.clear()
+        elif verb == "up":
+            selected = []
+            cursor = 0
+            value_flags = {"--wait-timeout", "--timeout", "-t"}
+            flags = {"--build", "--no-build", "--wait", "-d", "--detach", "--no-deps", "--force-recreate",
+                     "--no-recreate", "--always-recreate-deps", "--renew-anon-volumes", "-V", "--remove-orphans",
+                     "--no-start"}
+            while cursor < len(args):
+                arg = args[cursor]
+                option = arg.split("=", 1)[0]
+                if option in value_flags:
+                    value = arg.split("=", 1)[1] if "=" in arg else args[cursor + 1] if cursor + 1 < len(args) else ""
+                    if not value.isdigit():
+                        fail("REPLAY_PROVISIONING_UNSUPPORTED: Compose startup timeout must be a literal number", code="REPLAY_PROVISIONING_UNSUPPORTED")
+                        return
+                    cursor += 1 if "=" in arg else 2
+                elif arg in flags:
+                    cursor += 1
+                elif not arg.startswith("-") and arg in services:
+                    selected.append(arg)
+                    cursor += 1
+                else:
+                    fail("REPLAY_PROVISIONING_UNSUPPORTED: unsupported Compose startup selection", code="REPLAY_PROVISIONING_UNSUPPORTED")
+                    return
+            started = set(selected or services)
+            pending = list(started) if "--no-deps" not in args else []
+            while pending:
+                dependencies = services[pending.pop()].get("depends_on", [])
+                for dependency in dependencies if isinstance(dependencies, (dict, list)) else []:
+                    if isinstance(dependency, str) and dependency in services and dependency not in started:
+                        started.add(dependency)
+                        pending.append(dependency)
+            if "--no-start" not in args and any(flag in args for flag in {"-d", "--detach", "--wait"}):
+                running.update(started)
+            else:
+                running.difference_update(started)
+        elif verb == "exec":
+            cursor = 0
+            value_flags = {"--index", "-u", "--user", "-w", "--workdir", "-e", "--env"}
+            flags = {"-T", "--no-TTY", "-i", "--interactive", "-d", "--detach", "--privileged"}
+            while cursor < len(args) and args[cursor].startswith("-"):
+                arg = args[cursor]
+                if arg.split("=", 1)[0] in value_flags:
+                    cursor += 1 if "=" in arg else 2
+                elif arg in flags:
+                    cursor += 1
+                else:
+                    fail("REPLAY_PROVISIONING_UNSUPPORTED: unsupported Compose exec selection", code="REPLAY_PROVISIONING_UNSUPPORTED")
+                    return
+            service = args[cursor] if cursor < len(args) else ""
+            if service not in running:
+                fail("REPLAY_STARTUP_MISSING: Compose exec requires prior startup of the same service and context in this helper", code="REPLAY_STARTUP_MISSING")
 
 
 def validate_root_script_target_identity(script_path: Path, bundle_dir: Path, text: str) -> None:
@@ -6436,7 +6563,7 @@ def validate_compose_local_path(compose_file: Path, bundle_dir: Path, value: str
 
 
 def validate_dockerfile_local_inputs(bundle_dir: Path, context: Path, text: str, *, require_standalone: bool) -> None:
-    """Check literal COPY/ADD sources, not RUN dependencies or build success."""
+    """Check delivered sources and reject unsupported remote RUN acquisition."""
     def unsupported() -> None:
         if require_standalone:
             fail("REPLAY_PROVISIONING_UNSUPPORTED: Dockerfile input form is outside literal COPY/ADD qualification", code="REPLAY_PROVISIONING_UNSUPPORTED")
@@ -6450,6 +6577,7 @@ def validate_dockerfile_local_inputs(bundle_dir: Path, context: Path, text: str,
                     unsupported()
     stages: dict[str, int] = {}
     stage_count = 0
+    resolution_template = None
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -6472,6 +6600,40 @@ def validate_dockerfile_local_inputs(bundle_dir: Path, context: Path, text: str,
             if len(parts) >= 3 and parts[-2].lower() == "as":
                 stages[parts[-1]] = stage_count - 1
             continue
+        if instruction == "RUN" and require_standalone:
+            if value.startswith("--"):
+                unsupported()
+                continue
+            command_start = r"(?:^|[;&|()]|\b(?:env|command|exec|sudo|busybox)\s+)\s*['\"]?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:/[A-Za-z0-9_./-]+/)?"
+            tools = r"(?:curl|wget|aria2c|fetch|ftp|sftp|scp|rsync|svn|hg)"
+            acquisition = re.search(command_start + tools + r"(?:['\"]|\s|$)", value)
+            acquisition = acquisition or re.search(command_start + r"git(?:['\"]|\s)[^;&|]*\b(?:clone|fetch|pull|submodule)\b", value)
+            if value.startswith("["):
+                try:
+                    run = json.loads(value)
+                    executable = PurePosixPath(run[0]).name if isinstance(run, list) and run and isinstance(run[0], str) else ""
+                    acquisition = acquisition or re.fullmatch(tools, executable) or (
+                        executable == "git" and any(arg in {"clone", "fetch", "pull", "submodule"} for arg in run[1:]))
+                except (ValueError, TypeError):
+                    unsupported()
+            remote = re.search(r"[A-Za-z][A-Za-z0-9+.-]*://", value)
+            if remote and resolution_template is None:
+                resolution_template = False
+                try:
+                    from dependency_resolution import expected_dockerfile, validate_resolution_inputs
+                    path = bundle_dir / "findings.json"
+                    if not path.exists() and not path.is_symlink():
+                        raise ValueError("no dependency-resolution declaration")
+                    replay_input_path(bundle_dir, bundle_dir, "findings.json")
+                    findings = json.loads(path.read_text(encoding="utf-8"))["findings"]
+                    spec = findings[0]["dependency_resolution"] if len(findings) == 1 else None
+                    if spec is not None and text == expected_dockerfile(spec):
+                        validate_resolution_inputs(bundle_dir, spec, str(spec.get("tested_ref", "")))
+                        resolution_template = True
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+                    pass
+            if acquisition or (remote and not resolution_template):
+                fail("REPLAY_PROVISIONING_UNSUPPORTED: remote Dockerfile RUN acquisition is unsupported; deliver source with literal COPY/ADD or use the checked dependency-resolution template", code="REPLAY_PROVISIONING_UNSUPPORTED")
         if instruction not in {"COPY", "ADD"}:
             continue
         stage = None
@@ -7078,7 +7240,8 @@ def main() -> None:
         if selected_finding is not None:
             validate_runtime_scope(defaults, selected_finding, verification_evidence, workspace_dir)
 
-        prose_text = "\n".join(line for index, line in enumerate(lines) if index not in quoted_paragraphs)
+        prose_lines = [line for index, line in enumerate(lines) if index not in quoted_paragraphs]
+        prose_text = "\n".join(prose_lines)
         combined_text = "\n".join(lines)
         if "CVSS 2.0" in combined_text:
             fail("CVSS 2.0 is not allowed; use CVSS 4.0 by default or CVSS 3.1 when required")
@@ -7161,6 +7324,8 @@ def main() -> None:
             verification_evidence,
             _reviewer_index,
             combined_text,
+            prose_lines=prose_lines,
+            language=language,
         )
         validate_replay_log_evidence_registration(
             bundle_dir,

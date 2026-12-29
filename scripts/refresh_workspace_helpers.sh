@@ -216,6 +216,7 @@ copy_helper "$SKILL_DIR/scripts/validate_report_bundle.py" "$WORKSPACE_DIR/bin/v
 copy_helper "$SKILL_DIR/scripts/validate_report_bundle.py" "$WORKSPACE_DIR/bin/validate_report_bundle.py"
 copy_helper "$SKILL_DIR/scripts/original_input_evidence.py" "$WORKSPACE_DIR/bin/original_input_evidence.py"
 copy_helper "$SKILL_DIR/scripts/dependency_resolution.py" "$WORKSPACE_DIR/bin/dependency_resolution.py"
+copy_helper "$SKILL_DIR/scripts/cvss_validation.py" "$WORKSPACE_DIR/bin/cvss_validation.py"
 copy_helper_if_present "$SKILL_DIR/scripts/extract_variant_seed.py" "$WORKSPACE_DIR/bin/extract_variant_seed.py"
 copy_helper_if_present "$SKILL_DIR/scripts/find_variant_candidates.py" "$WORKSPACE_DIR/bin/find_variant_candidates.py"
 copy_helper "$SKILL_DIR/scripts/validate_all_report_bundles.py" "$WORKSPACE_DIR/bin/validate-all-report-bundles.py"

@@ -411,6 +411,10 @@ Use this checklist before publishing a tagged open-source release of Zhulong
   input shape, entrypoint-to-sink path, and deterministic impact oracle.
 - [ ] Report wording, CVSS, reproduction scripts, evidence JSON, and
   reviewer-facing artifacts do not contradict each other.
+- [ ] CVSS 3.1/4.0 base-vector scores are recomputed with `cvss==3.6` by the
+  same preflight/final check; mismatched scores, malformed/non-base vectors,
+  unsupported versions, and missing dependencies fail closed. Offline CVSS
+  regressions pass in source and portable workspace layouts.
 - [ ] SSRF reports keep callback/reachability, response-content exposure,
   configuration leakage, and sensitive-data exposure in separate evidence tiers.
 - [ ] Bundle validation passes on all bundled confirmed findings.
@@ -469,6 +473,12 @@ Use this checklist before publishing a tagged open-source release of Zhulong
   build/digest fixture and rejects tag-only dependencies and external resources;
   ordinary legacy validation remains compatible. Static input qualification does
   not change the five `not_executed` runtime stages.
+- [ ] Strict standalone checks reject unsupported remote Dockerfile RUN source
+  acquisition, including unrelated/misordered checksum commands, while retaining
+  checked dependency-resolution inputs. Compose exec requires earlier matching
+  per-helper startup, resets after down, and cannot reuse build-only, foreground,
+  one-off or another service/project/context startup. Tests use synthetic local
+  fixtures and no real Docker, downloads or replay.
 - [ ] Declared original input preserves supplied text/PNG bytes and binds the
   actual DOCX image to adjacent localized title, description, path, and caption.
   Required-delivery mode rejects absence; recording transcript checks and ZIP

@@ -17,7 +17,7 @@ from unittest import mock
 
 CLI_NAMES = ("finalize-audit-workspace.py", "extract_variant_seed.py", "find_variant_candidates.py")
 MODULES = ("render_handoff_summary.py", "assert_finalized_workspace.py", "validate_report_bundle.py", "original_input_evidence.py",
-           "dependency_resolution.py", "render_confirmed_vuln_docx.py")
+           "dependency_resolution.py", "render_confirmed_vuln_docx.py", "cvss_validation.py")
 
 
 def require(value: bool, message: str) -> None:

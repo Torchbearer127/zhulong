@@ -815,6 +815,16 @@ marker-only replay logs or patch direct-impact markers reactively. This
 preflight is only a generation guard; final bundle validation remains
 mandatory.
 
+When CVSS is declared, preflight and final validation use `cvss==3.6` to
+recompute the CVSS 3.1 or 4.0 base score. The declared score must match exactly
+and agree with the reviewed severity. Only base metrics are supported;
+temporal, threat, environmental, and supplemental metrics are rejected, as are
+malformed vectors, unsupported versions, and a missing scoring dependency.
+Install the package in the Python environment running the helpers. Omitting
+CVSS does not require it. Validation never rewrites the vector, score, or human
+verdict. Generated workspaces include the same shared check. In source-bound
+bundles, the labeled DOCX vector and base score must match the validated review.
+
 Then build through staging:
 
 ```bash
@@ -920,9 +930,27 @@ COPY/ADD inputs are checked for presence and safe file/directory types in both
 modes. Strong qualification supports literal shell/JSON source lists and copies
 from declared earlier stages; source expansion, globs, remote ADD, external-stage
 COPY, continuations, parser directives and active ignore files are unsupported.
-This does not infer RUN dependencies, imports, module completeness or successful
-builds. Existing dependency-resolution hash checks remain separate; immutable
-image alternatives do not require an archive or lock.
+Strict checks also reject direct RUN download/acquisition commands (including
+curl, wget and Git fetch/clone), remote URL forms and RUN instruction options.
+Adding a checksum command elsewhere does not qualify a download. The existing
+complete dependency-resolution template remains supported after its input and
+integrity checks; other download forms must deliver local COPY/ADD inputs.
+These bounded checks do not infer arbitrary RUN dependencies, imports, module
+completeness or successful builds. Immutable image alternatives do not require
+an archive or lock.
+
+Within each helper, `exec` requires earlier detached or `--wait` startup of the
+same service, ordered Compose files and project name. Relative aliases and
+implicit/explicit references to the same default file match. Delivered
+dependencies count unless `--no-deps` is used; `down` clears the matching startup
+state for that project across file selections. Foreground `up`, `up --no-start`,
+`build`, and one-off `run` do not satisfy
+a later `exec`; unsupported selection flags such as `--scale` fail closed.
+Build-only qualification still checks build inputs without claiming startup.
+One-off `run` remains valid on its own, and read-only `ps`/`logs` do not establish
+startup. Generated helpers use the renderer-owned project name, including its
+removal of declared `-p` values. These are static ordering checks, not observations
+of running containers or readiness.
 
 New generated detached direct `docker run` fails with
 `REPLAY_STARTUP_UNSUPPORTED` instead of implying readiness. The supported direct
@@ -968,7 +996,7 @@ and unsupported build inputs fail. This is finite static qualification, not a
 shell interpreter or an execution sandbox. In particular, accepting Compose
 `exec` does not prove its service was started earlier. The check does not resolve
 the actual host PATH, Docker/Compose environment or implicit configuration,
-attest command ordering, or prove image availability, offline operation,
+verify the actual execution order, or prove image availability, offline operation,
 successful builds, health checks, or replay. The builder's five runtime stages
 remain `not_executed`.
 

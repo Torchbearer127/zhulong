@@ -24,12 +24,15 @@ Compose-only shell, or a whole helper reconstructed by the current production
 renderer from bundle-local finding/artifact options with each reproduction
 command separately qualified. A generator label, function name, display prefix,
 or self-reported hash does not authorize unknown execution. Unsupported custom
-shell fails explicitly rather than depending on keyword matches. See the
+shell fails explicitly rather than depending on keyword matches. Strict checks
+reject direct Dockerfile RUN downloads outside the checked dependency template.
+`REPLAY_STARTUP_MISSING` rejects Compose `exec` without a matching earlier
+service startup in the same helper. See the
 workflow details for the precise grammar. A legacy
 tag-only attachment remains valid in ordinary mode; missing build inputs remain
 invalid in both modes. Neither result attests build, startup, health, replay,
 offline availability, or clean-room execution; host PATH/Compose environment,
-implicit configuration, and command ordering are not resolved by this check.
+implicit configuration, and actual runtime ordering are not resolved by this check.
 
 `ORIGINAL_INPUT_INVALID` rejects incomplete declared original-input material,
 changed text/image bytes, or a DOCX without the actual supplied image and adjacent
@@ -43,6 +46,26 @@ Regression carrier: `scripts/selftest_original_input_and_provisioning.py`, run i
 source and temporary installed layouts. It uses isolated generated bundles and
 Docker substitutes, not real Docker, PoCs, OBS, or network execution. See the
 workflow details for the supported subset and artifact declaration fields.
+
+## CVSS Base-Score Consistency
+
+Preflight and final bundle validation share `scripts/cvss_validation.py` and
+use `cvss==3.6` to recompute declared CVSS 3.1/4.0 base scores. A valid vector
+with the exact computed score remains accepted; a wrong score is rejected even
+when it stays in the same severity tier. Non-base metrics are unsupported.
+
+Stable issue codes: `CVSS_SCORE_MISMATCH` for a conflicting declared score,
+`CVSS_INVALID` for malformed or unsupported declarations, and
+`CVSS_DEPENDENCY_MISSING` when the scoring package is unavailable. All three
+are collectable in `--all-errors` mode. CVSS omission needs no dependency;
+historical findings may infer the version from the vector prefix. Contracts
+continue to require an explicit version. No score, vector, or human verdict is
+rewritten. Source-bound DOCX vector and base-score fields must match the review.
+A correct score does not establish vulnerability validity.
+
+Regression carrier: `scripts/selftest_issue58_cvss.py`, including source and
+generated workspace layouts, builder preflight, and direct findings changes.
+Tests use anonymous temporary fixtures and Docker denial stubs.
 
 ## SSRF Impact Overclaim
 
