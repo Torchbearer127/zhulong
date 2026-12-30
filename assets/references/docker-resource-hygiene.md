@@ -168,6 +168,27 @@ python3 <audit-workspace>/bin/manage-docker-resources.py \
   --apply
 ```
 
+Generated reviewer helpers write `[compose-project] <name>` in the header of
+`attachments/evidence/replay-runtime-output.log` and to stderr before the first
+replay command, so an interrupted run can still be identified. Preserve stderr
+per invocation or use separate bundle copies: the runtime log is replaced on
+the next run. The header records the requested project, not proof of startup,
+ownership or success. Compare the actual command and exact
+`com.docker.compose.project` label against the baseline and current inventory.
+Do not infer ownership from later command output, name prefixes or timing.
+For anonymous volumes check container mounts; for derived images check build
+output and image IDs. A project name cannot identify BuildKit records. Keep
+shared, in-use or unproven resources pending owner review and a fresh strict
+check; never reset the baseline to clear a blocker.
+
+Strict standalone replay compares generated bundle-root helpers byte-for-byte
+with the current renderer output. This check runs with
+`--require-standalone-replay` and also during default validation when
+`bundle-build-manifest.json` declares `dependency_resolution`. Older helpers
+without the project header can fail this check. Preserve the original bundle.
+For current strict validation, rebuild a separate copy with the current
+renderer and validate it again.
+
 For a target Compose project that this audit explicitly started, pass the exact
 project name to adopt its post-baseline resources. If the Compose file pulled
 service images that do not carry Compose labels, adopt only the exact image refs

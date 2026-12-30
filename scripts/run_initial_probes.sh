@@ -79,19 +79,6 @@ write_state_event() {
   python3 "$writer" "$@" --workspace-dir "$WORKSPACE_DIR" --target-repo "$REPO_ROOT" --accept-current-revision >/dev/null
 }
 
-launcher_hint() {
-  local script_dir="$1"
-  if [[ -f "$script_dir/asr_start.sh" ]]; then
-    printf '%s\n' "$script_dir/asr_start.sh"
-  elif [[ -f "$script_dir/asr-start.sh" ]]; then
-    printf '%s\n' "$script_dir/asr-start.sh"
-  elif [[ -f "$script_dir/../bin/asr-start.sh" ]]; then
-    printf '%s\n' "$script_dir/../bin/asr-start.sh"
-  else
-    printf '%s\n' "path/to/zhulong/scripts/asr_start.sh"
-  fi
-}
-
 is_valid_workspace_dir() {
   local candidate="${1:-}"
   [[ -n "$candidate" ]] || return 1
@@ -143,7 +130,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "Unknown argument: $1" >&2
+      echo "Unknown argument." >&2
       usage >&2
       exit 1
       ;;
@@ -157,7 +144,7 @@ if [[ -z "$REPO_ROOT" ]]; then
 fi
 
 REPO_ROOT="${REPO_ROOT/#\~/$HOME}"
-REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
+REPO_ROOT="$(cd "$REPO_ROOT" 2>/dev/null && pwd)" || { echo "Invalid repository root." >&2; exit 1; }
 
 infer_workspace_dir() {
   local repo_root="$1"
@@ -169,7 +156,7 @@ infer_workspace_dir() {
       printf '%s\n' "$explicit"
       return
     fi
-    echo "Explicit workspace is not a valid per-audit workspace: $explicit" >&2
+    echo "Explicit workspace is not a valid per-audit workspace." >&2
     exit 1
   fi
 
@@ -196,8 +183,8 @@ infer_workspace_dir() {
     fi
   fi
 
-  echo "No valid per-audit workspace was found under $repo_root." >&2
-  echo "Run: bash $(launcher_hint "$script_dir") --repo-root $repo_root" >&2
+  echo "No valid per-audit workspace was found under <repo-root>." >&2
+  echo "Run: bash <skill-root>/scripts/asr_start.sh --repo-root <repo-root>" >&2
   exit 1
 }
 
@@ -205,9 +192,9 @@ if [[ -z "${WORKSPACE_DIR:-}" ]]; then
   WORKSPACE_DIR="$(infer_workspace_dir "$REPO_ROOT")"
 else
   WORKSPACE_DIR="${WORKSPACE_DIR/#\~/$HOME}"
-  WORKSPACE_DIR="$(cd "$WORKSPACE_DIR" && pwd)"
+  WORKSPACE_DIR="$(cd "$WORKSPACE_DIR" 2>/dev/null && pwd)" || { echo "Invalid workspace." >&2; exit 1; }
   if ! is_valid_workspace_dir "$WORKSPACE_DIR"; then
-    echo "Explicit workspace is not a valid per-audit workspace: $WORKSPACE_DIR" >&2
+    echo "Explicit workspace is not a valid per-audit workspace." >&2
     exit 1
   fi
 fi
@@ -321,13 +308,11 @@ append_probe_record() {
   local next_action="$7"
   local metadata_path="${8:-}"
   local log_value=""
-  command_display="${command_display//$REPO_ROOT/<repo-root>}"
-  if [[ -n "${WORKSPACE_DIR:-}" ]]; then
-    command_display="${command_display//$WORKSPACE_DIR/<audit-workspace>}"
-  fi
-  command_display="${command_display//$OUTPUT_DIR/<initial-probes-output>}"
+  command_display="${command_display//"$OUTPUT_DIR"/<initial-probes-output>}"
+  command_display="${command_display//"$WORKSPACE_DIR"/<audit-workspace>}"
+  command_display="${command_display//"$REPO_ROOT"/<repo-root>}"
   [[ -n "$log_path" ]] && log_value="$(relative_path "$log_path")"
-  python3 - <<'PY' "$RECORDS_FILE" "$name" "$status" "$command_display" "$exit_code" "$log_value" "$reason" "$next_action" "$metadata_path"
+  python3 - <<'PY' "$RECORDS_FILE" "$name" "$status" "$command_display" "$exit_code" "$log_value" "$reason" "$next_action" "$metadata_path" "${9:-}"
 import json
 import sys
 from pathlib import Path
@@ -340,10 +325,13 @@ record = {
     "command": sys.argv[4],
     "exit_code": exit_code,
     "log_path": sys.argv[6],
+    "candidate_only": True,
     "reason": sys.argv[7],
     "next_action": sys.argv[8],
 }
-metadata_path = Path(sys.argv[9]) if len(sys.argv) > 9 and sys.argv[9] else None
+if sys.argv[10]:
+    record["diagnostic"] = sys.argv[10]
+metadata_path = Path(sys.argv[9]) if sys.argv[9] else None
 if metadata_path and metadata_path.exists():
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     if isinstance(metadata, dict):
@@ -381,6 +369,7 @@ data = {
     "repo_root": sys.argv[3],
     "workspace_dir": sys.argv[4],
     "output_dir": sys.argv[5],
+    "local_only": ["*.log", "gitleaks.json", "dependency-check/"],
     "stable_status_labels": [
         "ran_ok",
         "skipped_tool_missing",
@@ -450,13 +439,17 @@ run_probe() {
 
   PROBES_RUN=$((PROBES_RUN + 1))
   printf '[%s] running\n' "$name" >>"$SUMMARY_FILE"
-  if "$@" >"$logfile" 2>&1; then
+  code=0
+  "$@" >"$logfile" 2>&1 || code=$?
+  if [[ "$name" == semgrep && "$code" -ne 127 ]]; then
+    record_tool_diagnostic "$name" "$command_display" "$code" "$logfile" "$statusfile"
+    return
+  fi
+  if [[ "$code" == 0 ]]; then
     printf 'ran_ok\n' >"$statusfile"
     printf '[%s] ran_ok\n' "$name" >>"$SUMMARY_FILE"
     append_probe_record "$name" "ran_ok" "$command_display" "0" "$logfile" "Probe completed with exit code 0." "Review the log only if this probe is relevant to a candidate."
     return 0
-  else
-    code=$?
   fi
 
   status="failed_nonfatal"
@@ -485,37 +478,69 @@ run_osv_probe() {
 
   PROBES_RUN=$((PROBES_RUN + 1))
   printf '[%s] running\n' "$name" >>"$SUMMARY_FILE"
-  if osv-scanner scan source -r "$REPO_ROOT" >"$logfile" 2>&1; then
-    {
-      printf 'ran_ok\n'
-      printf 'exit_code=0\n'
-    } >"$statusfile"
-    printf '[%s] ran_ok\n' "$name" >>"$SUMMARY_FILE"
-    append_probe_record "$name" "ran_ok" "$command_display" "0" "$logfile" "OSV Scanner completed with exit code 0." "Review dependency results as candidate evidence only; do not report as confirmed without Docker verification."
-    return 0
+  code=0
+  osv-scanner scan source -r "$REPO_ROOT" >"$logfile" 2>&1 || code=$?
+  record_tool_diagnostic "$name" "$command_display" "$code" "$logfile" "$statusfile"
+}
+
+record_tool_diagnostic() {
+  local name="$1" command_display="$2" code="$3" logfile="$4" statusfile="$5"
+  local diagnostic reason status="failed_nonfatal"
+  diagnostic="$(python3 - "$name" "$code" "$logfile" <<'PY'
+import re
+import sys
+
+name, code, logfile = sys.argv[1:]
+# Only recognize explicit summaries. Mixed signals and unknown formats stay ambiguous.
+signals = set()
+with open(logfile, errors="replace") as stream:
+    for line in stream:
+        text = line.strip().lower()
+        if name == "osv-scanner" and re.fullmatch(r"(?:error:\s*)?No package sources found\.?", text, re.I):
+            signals.add("no_input")
+        elif re.match(r"^(fatal error|error|fatal|panic)(:|$)", text):
+            signals.add("execution_error")
+        if name == "osv-scanner":
+            if text == "no vulnerabilities found":
+                signals.add("no_results")
+            if re.fullmatch(r"found [1-9]\d* vulnerabilit(?:y|ies)(?: in [1-9]\d* packages?)?\.?", text):
+                signals.add("results_reported")
+        elif re.match(r"^(failed to download configuration|failed to load rules|rules unavailable)(:|$)", text):
+            signals.add("rules_unavailable")
+outcome = "indeterminate"
+if code == "0" and not signals:
+    outcome = "completed"
+elif len(signals) == 1:
+    signal = signals.pop()
+    if code == "0" and signal in {"no_results", "results_reported"}:
+        outcome = signal
+    elif code != "0" and signal in {"execution_error", "rules_unavailable", "no_input"}:
+        outcome = signal
+    elif code == "1" and signal == "results_reported":
+        outcome = signal
+print(outcome)
+PY
+)"
+  if [[ "$code" == 0 ]]; then
+    status="ran_ok"
+    reason="$name completed with exit code 0. Diagnostic: $diagnostic."
   else
-    code=$?
+    case "$diagnostic" in
+      results_reported) status="ran_ok"; reason="OSV reported candidate results; review the local log." ;;
+      no_input) status="skipped_no_package_sources"; reason="osv-scanner found no supported package lockfile, manifest, or SBOM source." ;;
+      rules_unavailable) reason="Semgrep reported unavailable configuration or rules; coverage is uncertain." ;;
+      execution_error) reason="$name reported an execution error." ;;
+      *)
+        reason="$name exited non-zero; outcome indeterminate (results or execution error possible)."
+        if [[ "$name" == osv-scanner ]]; then
+          reason="osv-scanner exited non-zero for a reason other than no package sources being clearly identified. Outcome indeterminate; inspect the local log."
+        fi
+        ;;
+    esac
   fi
-
-  if grep -qi 'No package sources found' "$logfile"; then
-    {
-      printf 'skipped_no_package_sources\n'
-      printf 'exit_code=%s\n' "$code"
-      printf 'reason=osv-scanner found no supported package lockfile, manifest, or SBOM source in this repository snapshot.\n'
-      printf 'note=This is not a scanner crash and not a vulnerability finding. Continue source review and Docker verification.\n'
-    } >"$statusfile"
-    printf '[%s] skipped: no package sources found\n' "$name" >>"$SUMMARY_FILE"
-    append_probe_record "$name" "skipped_no_package_sources" "$command_display" "$code" "$logfile" "osv-scanner found no supported package lockfile, manifest, or SBOM source in this repository snapshot. This is not a scanner crash and not a vulnerability." "Continue source review and Docker-only verification; do not treat this as an audit failure."
-    return 0
-  fi
-
-  {
-    printf 'failed_nonfatal\n'
-    printf 'exit_code=%s\n' "$code"
-  } >"$statusfile"
-  printf '[%s] failed_nonfatal exit=%s\n' "$name" "$code" >>"$SUMMARY_FILE"
-  append_probe_record "$name" "failed_nonfatal" "$command_display" "$code" "$logfile" "osv-scanner exited non-zero for a reason other than no package sources. Preserve the log for manual review." "Review the log and continue; only Docker reproduction can confirm a vulnerability."
-  return 0
+  printf '%s\nexit_code=%s\ndiagnostic=%s\n' "$status" "$code" "$diagnostic" >"$statusfile"
+  printf '[%s] %s exit=%s diagnostic=%s\n' "$name" "$status" "$code" "$diagnostic" >>"$SUMMARY_FILE"
+  append_probe_record "$name" "$status" "$command_display" "$code" "$logfile" "$reason" "Review local logs only; results are candidates, not confirmation." "" "$diagnostic"
 }
 
 write_gitleaks_metadata() {
@@ -553,6 +578,8 @@ def short_text(value, limit=160):
     if value is None:
         return ""
     text = str(value).replace("\n", " ").replace("\r", " ").strip()
+    if "/" in text or "\\" in text:
+        return "<redacted>"
     if len(text) > limit:
         return text[: limit - 3] + "..."
     return text
@@ -563,12 +590,12 @@ def safe_path(value):
     text = str(value).strip()
     if not text:
         return ""
-    path = Path(text).expanduser()
+    if "\\" in text or ":" in text or not text.isprintable() or text.startswith("~"):
+        return ""
     try:
-        resolved = path.resolve()
-        return resolved.relative_to(repo_root).as_posix()
-    except Exception:
-        return text.replace("\\", "/")
+        return (repo_root / text).resolve().relative_to(repo_root).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return ""
 
 def first_present(item, keys):
     for key in keys:
@@ -627,6 +654,8 @@ for item in sample_candidates[:5]:
         "line": first_present(item, ("StartLine", "Line", "line", "LineNumber", "line_number")),
         "commit": short_text(first_present(item, ("Commit", "commit")), 40),
     }
+    if type(sample["line"]) is not int:
+        sample.pop("line")
     secret_material = first_present(item, ("Secret", "secret", "Match", "match"))
     if secret_material not in (None, ""):
         secret_text = str(secret_material)
@@ -874,12 +903,11 @@ fi
 
 cat <<EOF
 Initial probes completed.
-Repository root:
-  $REPO_ROOT
 Evidence directory:
-  $OUTPUT_DIR
+  ${SUMMARY_REF%/*}
 Structured summary:
-  $SUMMARY_JSON
+  $SUMMARY_REF
+Local only (may contain paths or secrets): *.log, gitleaks.json, dependency-check/
 Summary:
 $(cat "$SUMMARY_FILE")
 EOF

@@ -1614,6 +1614,8 @@ def build_generated_recording_shell(
         "    mkdir -p \"$EVIDENCE_DIR\"",
         "    printf '%s\\n' \"Zhulong reviewer runtime replay log (normalized display)\" > \"$REPLAY_LOG\"",
         "    printf '%s\\n' \"Generated at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')\" >> \"$REPLAY_LOG\"",
+        '    log_line "[compose-project] $COMPOSE_PROJECT_NAME"',
+        "    printf '[compose-project] %s\\n' \"$COMPOSE_PROJECT_NAME\" >&2",
         "}",
         "",
         "log_line() {",

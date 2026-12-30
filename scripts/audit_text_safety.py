@@ -20,6 +20,10 @@ WINDOWS_ABSOLUTE_PATH_RE = re.compile(rf"(?:^|{_PATH_BOUNDARY})[A-Za-z]:[\\/]")
 UNC_BACKSLASH_PATH_RE = re.compile(rf"(?:^|{_PATH_BOUNDARY})\\\\[^\\/\s]+\\[^\\/\s]+")
 UNC_FORWARD_PATH_RE = re.compile(r"(?<!:)//[^/\s]+/[^/\s]+")
 FILE_URI_RE = re.compile(rf"(?:^|{_PATH_BOUNDARY})file://", re.I)
+# Only a complete, explicit omission marker stands in for a missing value.
+# Bare identifiers may be secrets. Keep scanning even for another assignment
+# of the same name elsewhere in the text.
+_ASSIGNMENT = r"[ \t\r\n]*[:=][ \t\r\n]*(?!<redacted>(?:\s|$))\S+"
 SENSITIVE_VALUE_PATTERNS = (
     ("private_key_header", re.compile(
         r"-----BEGIN (?:PGP PRIVATE KEY BLOCK|"
@@ -46,27 +50,27 @@ SENSITIVE_VALUE_PATTERNS = (
         re.I,
     )),
     ("token_assignment", re.compile(
-        r"(?<![A-Za-z0-9_-])token[ \t\r\n]*[:=][ \t\r\n]*\S+",
+        r"(?<![A-Za-z0-9_-])token" + _ASSIGNMENT,
         re.I,
     )),
     ("secret_assignment", re.compile(
-        r"(?<![A-Za-z0-9_-])secret[ \t\r\n]*[:=][ \t\r\n]*\S+",
+        r"(?<![A-Za-z0-9_-])secret" + _ASSIGNMENT,
         re.I,
     )),
     ("api_key_assignment", re.compile(
-        r"(?<![A-Za-z0-9_-])api[_-]?key[ \t\r\n]*[:=][ \t\r\n]*\S+",
+        r"(?<![A-Za-z0-9_-])api[_-]?key" + _ASSIGNMENT,
         re.I,
     )),
     ("access_token_assignment", re.compile(
-        r"(?<![A-Za-z0-9_-])access[_-]?token[ \t\r\n]*[:=][ \t\r\n]*\S+",
+        r"(?<![A-Za-z0-9_-])access[_-]?token" + _ASSIGNMENT,
         re.I,
     )),
     ("password_assignment", re.compile(
-        r"(?<![A-Za-z0-9_-])(?:password|passwd)[ \t\r\n]*[:=][ \t\r\n]*\S+",
+        r"(?<![A-Za-z0-9_-])(?:password|passwd)" + _ASSIGNMENT,
         re.I,
     )),
     ("client_secret_assignment", re.compile(
-        r"(?<![A-Za-z0-9_-])client[_-]?secret[ \t\r\n]*[:=][ \t\r\n]*\S+",
+        r"(?<![A-Za-z0-9_-])client[_-]?secret" + _ASSIGNMENT,
         re.I,
     )),
     ("credential_url", re.compile(

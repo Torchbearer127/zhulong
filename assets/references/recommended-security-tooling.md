@@ -8,6 +8,11 @@ Tool output should feed concise workspace notes, especially
 summarize only entry points, trust boundaries, high-risk sinks, hypotheses, and
 Docker verification status.
 
+Keep raw probe logs and tool reports local. They may contain absolute paths
+or sensitive input. Use the workspace-relative references in the summary to
+find them. Read each tool's exit code with its diagnostic: an indeterminate
+result does not establish coverage, and reported matches are candidates only.
+
 ## First Tier
 
 These are the highest-value additions for a Docker-first autonomous security workflow.

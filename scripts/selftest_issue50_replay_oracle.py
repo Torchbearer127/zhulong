@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 import render_confirmed_vuln_docx as renderer
+import manage_docker_resources as resources
 import validate_report_bundle as validator
 from dependency_resolution import FILES
 
@@ -138,6 +139,9 @@ class ReplayOracleTests(unittest.TestCase):
                 "with open(os.environ['CALL_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "with open(os.environ['PROJECT_LOG'], 'a') as f: f.write(json.dumps(os.environ.get('COMPOSE_PROJECT_NAME', '')) + '\\n')\n"
                 "if 'run' in sys.argv[1:]:\n"
+                "    if os.environ.get('CHECK_PROJECT_HEADER'):\n"
+                "        with open('attachments/evidence/replay-runtime-output.log') as f:\n"
+                "            if f.readlines()[2].strip() != '[compose-project] ' + os.environ['COMPOSE_PROJECT_NAME']: sys.exit(91)\n"
                 "    print(os.environ['CASE_OUTPUT'])\n"
                 "    sys.exit(int(os.environ['CASE_STATUS']))\n", encoding="utf-8")
             docker.chmod(0o755)
@@ -149,6 +153,7 @@ class ReplayOracleTests(unittest.TestCase):
             env.update(PATH=str(fakebin) + os.pathsep + str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", ""),
                        CASE_OUTPUT=output, CASE_STATUS=str(status), CALL_LOG=str(root / "calls.jsonl"),
                        PROJECT_LOG=str(root / "projects.jsonl"),
+                       CHECK_PROJECT_HEADER="1" if project_runs is not None else "",
                        REVIEWER_PAUSE_SHORT="0", REVIEWER_PAUSE_LONG="0")
             result = subprocess.run(["/bin/sh", str(script), "quick", "docker"], env=env,
                                     cwd=root, text=True, capture_output=True, timeout=30)
@@ -157,6 +162,44 @@ class ReplayOracleTests(unittest.TestCase):
             if project_runs is not None:
                 project_runs.extend(json.loads(line) for line in (root / "projects.jsonl").read_text().splitlines())
             return result, (evidence / "replay-runtime-output.log").read_text(), calls
+
+    def test_project_trace_precedes_normal_and_interrupted_commands(self):
+        for status in (0, 130):
+            with self.subTest(status=status):
+                observed = []
+                result, runtime, calls = self.replay(
+                    command="docker compose run --rm app", output=MARKER, status=status, project_runs=observed)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertTrue(any("run" in args for args in calls))
+                project = runtime.splitlines()[2].removeprefix("[compose-project] ")
+                self.assertRegex(project, r"^zhulong-replay-[0-9a-f]{32}$")
+                self.assertEqual(set(observed), {project})
+                self.assertIn("[compose-project] " + project, result.stderr.splitlines())
+
+                label = "com.docker.compose.project"
+                baseline = {"volumes": [{"name": "existing", "labels": {label: project}}]}
+                snapshot = {
+                    "volumes": baseline["volumes"] + [
+                        {"name": "data", "labels": {label: project}},
+                        {"name": project + "_other", "labels": {label: project + "-other"}},
+                        {"name": "anonymous"}],
+                    "images": [{"id": "derived", "labels": {label: project}}, {"id": "shared"}],
+                    "containers": [{"id": "busy", "state": "running", "labels": {label: project}}],
+                    "build_cache": [{"id": "unknown", "reclaimable": True}, {"id": "busy", "reclaimable": False}],
+                }
+                default = resources.build_cleanup_plan(baseline, snapshot, "fixture")
+                self.assertEqual(default["volumes"], [])
+                self.assertEqual(default["images"], [])
+                plan = resources.build_cleanup_plan(baseline, snapshot, "fixture", adopted_compose_projects={project})
+                self.assertEqual([v["name"] for v in plan["volumes"]], ["data"])
+                self.assertEqual([i["id"] for i in plan["images"]], ["derived"])
+                skipped = plan["unattributed_new_skipped"]
+                self.assertEqual({v["name"] for v in skipped["volumes"]}, {"anonymous", project + "_other"})
+                self.assertEqual(skipped["images"], [{"id": "shared"}])
+                self.assertEqual(plan["containers"]["running_owned_skipped"], snapshot["containers"])
+                self.assertEqual(plan["build_cache"]["adopted_reclaimable"], [])
+                self.assertEqual(plan["build_cache"]["unattributed_new_skipped"], snapshot["build_cache"][:1])
+                self.assertEqual(plan["build_cache"]["non_reclaimable_new_skipped"], snapshot["build_cache"][1:])
 
     def test_descriptions_and_history_do_not_prove_success(self):
         for language in ("en-US", "zh-CN"):

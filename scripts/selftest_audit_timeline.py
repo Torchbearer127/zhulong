@@ -865,12 +865,40 @@ def _synthetic_aws_access_key_id(prefix: str) -> str:
     return prefix + suffix
 
 
+def _publication_examples(clean_html: bytes) -> None:
+    cases = (
+        ("sqlite:////<database>", None),
+        ("Bearer (JWT)", None),
+        ("access_token = <redacted> (source variable: example_variable)", None),
+        ("password = <redacted>", None),
+        ("sqlite:////app/example.db", "local_path"),
+        ("Bearer JWT", "http_bearer_token"),
+        ("access_token = example_variable", "access_token_assignment"),
+        ("password = example_variable", "password_assignment"),
+        ("password = <redacted>suffix", "password_assignment"),
+        ("password = <redacted> password = fixture", "password_assignment"),
+        ("Bearer (JWT) Bearer fixture.token", "http_bearer_token"),
+        ("sqlite:////<database> /home/fixture/data", "local_path"),
+        (r"password = <redacted> \\fixture\share", "local_path"),
+        ("access_token = <redacted> //fixture/share", "local_path"),
+    )
+    for index, (value, expected) in enumerate(cases):
+        fragment = f"<code>{html.escape(value)}</code></main>".encode()
+        issues = validate_html_bytes(clean_html.replace(b"</main>", fragment))
+        if sensitive_value_kind(value) != expected or (
+            [item["code"] for item in issues] != (["TIMELINE_HTML_SENSITIVE_TEXT"] if expected else [])
+            or value in json.dumps(issues)
+        ):
+            raise SystemExit(f"FAILED: publication example {index} classification or HTML diagnostics")
+
+
 def _sensitive_value_matrix(
     plugin_root: Path,
     fixture_root: Path,
     clean_document: dict[str, Any],
     clean_html: bytes,
 ) -> set[str]:
+    _publication_examples(clean_html)
     payloads = (
         ("aws_access_key_id", _synthetic_aws_access_key_id("AKIA")),
         ("aws_access_key_id", _synthetic_aws_access_key_id("ASIA")),
@@ -1980,8 +2008,76 @@ def _initial_probe_event_refs(plugin_root: Path) -> None:
             raise SystemExit("FAILED: unsafe summary target was not rejected before publication")
 
 
+def _probe_diagnostics(plugin_root: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="probe [local] ") as raw:
+        root = Path(raw).resolve()
+        workspace = _base_workspace(plugin_root, root)
+        _write_json(workspace / "asr-config.json", {
+            "workspace_root": workspace.name,
+            "workspace_created_at": FIXED_TIME,
+            "confirmed_output_dir": f"{workspace.name}/confirmed",
+        })
+        _append(workspace, 1, event="intake_started", stage="intake", status="running", kind="start")
+        tools = root / "tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        for name in ("cat", "dirname", "grep"):
+            (tools / name).symlink_to(shutil.which(name))
+        env = {"PATH": str(tools), "HOME": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
+        marker = "/fictional/private-probe/location"
+        command = ["/bin/bash", str(plugin_root / "scripts/run_initial_probes.sh"),
+                   "--workspace-dir", str(workspace), "--repo-root", str(root)]
+        cases = [
+            (0, "No vulnerabilities found", "no_results", 0, "ok", "completed"),
+            (1, "Found 2 vulnerabilities in 1 package", "results_reported",
+             2, "Failed to download configuration", "rules_unavailable"),
+            (128, "ERROR: No package sources found", "no_input", 1, "fatal error", "execution_error"),
+            (1, "fatal error", "execution_error", 2, "unknown", "indeterminate"),
+            (1, "fatal error: No package sources found in a previous log", "execution_error",
+             0, "ok", "completed"),
+            (1, "unknown", "indeterminate", 0, "ok", "completed"),
+            (1, "Found 2 vulnerabilities in 1 package\nfatal error", "indeterminate",
+             2, "unknown", "indeterminate"),
+        ]
+        for index, (code, message, outcome, scode, smessage, soutcome) in enumerate(cases):
+            output = workspace / "evidence" / f"run-{index}"
+            for name, rc, msg in (("osv-scanner", code, message), ("semgrep", scode, smessage)):
+                stub = tools / name
+                stub.write_text(f"#!/bin/sh\necho '{marker}' >&2\necho '{msg}'\nexit {rc}\n")
+                stub.chmod(0o700)
+            report = [{"RuleID": marker, "Description": marker, "File": marker,
+                       "StartLine": marker, "Commit": marker}, {"File": "src/example"}]
+            stub = tools / "gitleaks"
+            stub.write_text(f"#!/bin/sh\necho '{json.dumps(report)}' > \"$7\"\nexit 1\n")
+            stub.chmod(0o700)
+            proc = subprocess.run(command + ["--output-dir", str(output)], env=env,
+                                  capture_output=True, text=True)
+            assert not proc.returncode, (index, proc.stderr.replace(str(root), "<fixture>"))
+            derive_timeline(workspace, root)
+            events = (workspace / "audit-events.jsonl").read_text()
+            refs = json.loads(events.splitlines()[-1])["evidence_refs"]
+            summary = output / "initial-probes-summary.json"
+            assert refs == [summary.relative_to(workspace).as_posix()]
+            public = proc.stdout + proc.stderr + events + "".join(
+                p.read_text() for p in output.iterdir() if p.suffix != ".log" and p.name != "gitleaks.json"
+            )
+            assert marker not in public and str(root) not in public, "local path disclosed"
+            assert marker in (output / "gitleaks.json").read_text()
+            records = {r["name"]: r for r in json.loads(summary.read_text())["probes"]}
+            assert records["gitleaks"]["summary"]["sample_findings"][1]["file"] == "src/example"
+            for name, rc, expected in (("osv-scanner", code, outcome), ("semgrep", scode, soutcome)):
+                record = records[name]
+                assert marker in (workspace / record["log_path"]).read_text()
+                assert record["exit_code"] == rc and record["diagnostic"] == expected
+                status = {"no_input": "skipped_no_package_sources", "results_reported": "ran_ok"}
+                assert record["status"] == status.get(expected, "failed_nonfatal" if rc else "ran_ok")
+                assert record["candidate_only"] is True
+                assert f"exit_code={rc}" in (output / f"{name}.status").read_text().splitlines()
+
+
 def exercise(plugin_root: Path) -> None:
     _initial_probe_event_refs(plugin_root)
+    _probe_diagnostics(plugin_root)
     fixture_root = plugin_root / "assets/fixtures/audit-timeline"
     manifest = _load_manifest(fixture_root)
     _validate_schema_contract(plugin_root)

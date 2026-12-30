@@ -87,6 +87,10 @@ Unix/macOS、Windows、UNC 和 `file:` 本机路径形态。新 event 在 writer
 仍会对历史 journal 复查并 fail closed。诊断只报告字段与类别，不回显原值；该分类器不声称识别
 所有秘密，也不会重写历史 journal。
 
+协议说明可写 `Bearer (JWT)`，示意路径可写 `sqlite:////<database>`。引用赋值语句时，先删去
+原值，例如 `password = <redacted>` 或 `access_token = <redacted>`。省略标记后须为空白或
+文本结尾。裸变量名也可能是实际凭据，不能凭外观放行；同一段中的其他值仍会逐项检查。
+
 URI 安全检查只作用于真实 URI-bearing attribute。经过 escaping 的 `https://`、`file:` 或 `data:`
 说明可以作为可见文本出现；可点击链接仍只允许 canonical URL-encoded workspace-relative `href`，
 外部 scheme、active scheme、protocol-relative、fragment-only 和 encoded traversal 均被拒绝。
