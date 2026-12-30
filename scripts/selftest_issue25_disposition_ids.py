@@ -47,6 +47,20 @@ def run_disposition_write(workspace: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, cwd=SCRIPT_ROOT.parent, env=env, capture_output=True, text=True)
 
 
+def test_confirmed_bundle_slug_collisions() -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        workspace = Path(raw)
+        names = ("甲", "乙", "API-甲", "API-乙", "Plain-1")
+        for name in names:
+            (workspace / "confirmed" / name).mkdir(parents=True)
+        first = synthesize_disposition_ledger(workspace, blocked_summary={})
+        ids = {item["confirmed_bundle_path"]: item["id"] for item in first["items"]}
+        require(len(set(ids.values())) == len(names), "distinct confirmed bundle paths collided")
+        require(ids["confirmed/Plain-1"] == "confirmed:plain-1", "unique legacy ID changed")
+        second = synthesize_disposition_ledger(workspace, blocked_summary={}, existing_ledger=first)
+        require(first["items"] == second["items"], "confirmed IDs changed on resynthesis")
+
+
 def test_structured_identity_ids() -> None:
     findings = [structured("lead/a"), structured("lead-a")]
     forward = blocked_verification_items(Path("/nonexistent"), {"findings": findings})
@@ -425,6 +439,7 @@ def test_duplicate_write_preserves_old_bytes() -> None:
 
 
 def main() -> int:
+    test_confirmed_bundle_slug_collisions()
     test_structured_identity_ids()
     test_duplicate_and_conflicting_identity()
     test_missing_identity_and_legacy_line()

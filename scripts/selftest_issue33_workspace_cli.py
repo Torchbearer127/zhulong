@@ -45,6 +45,23 @@ def refresh(root: Path, workspace: Path, env: dict[str, str], *, expected: int =
                {**env, "SKILL_DIR": str(root)}, expected=expected)
 
 
+def check_markdown_templates(root: Path, workspace: Path, env: dict[str, str]) -> None:
+    names = ("fingerprint.md", "attack-surface.md", "candidate-findings.md",
+             "false-positives.md", "unverified-leads.md")
+    custom = b"# Operator notes\n\nKeep literal \\n intact.\n"
+    seeded = workspace.parent.parent / "seeded-repo" / workspace.name
+    seeded.mkdir(parents=True)
+    for name in names:
+        path = workspace / name
+        content = path.read_bytes()
+        require(content.startswith(b"# ") and b"\n\n" in content and content.endswith(b"\n")
+                and b"\\n" not in content, "invalid Markdown newlines: " + name)
+        (seeded / name).write_bytes(custom)
+    bootstrap(root, seeded.parent, env)
+    for name in names:
+        require((seeded / name).read_bytes() == custom, "bootstrap overwrote " + name)
+
+
 def check_help(workspace: Path, env: dict[str, str]) -> None:
     failures = []
     for name in CLI_NAMES:
@@ -287,6 +304,7 @@ def main() -> int:
         check_help(workspace, env)
         if args.help_only:
             return 0
+        check_markdown_templates(root, workspace, env)
         check_modules(root, workspace)
         from selftest_plugin import exercise_workspace_tool_registry_snapshot
         exercise_workspace_tool_registry_snapshot(root, workspace)

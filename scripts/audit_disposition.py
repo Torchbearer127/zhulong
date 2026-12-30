@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -345,13 +346,21 @@ def confirmed_bundle_dirs(workspace: Path) -> list[Path]:
 
 def confirmed_bundle_items(workspace: Path) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for bundle_dir in confirmed_bundle_dirs(workspace):
+    bundles = confirmed_bundle_dirs(workspace)
+    slugs = {path.name: slugify(path.name, "bundle") for path in bundles}
+    counts = Counter(slugs.values())
+    for bundle_dir in bundles:
         evidence = read_json(bundle_dir / "verification-evidence.json")
         finding_slug = str(evidence.get("finding_slug") or "").strip()
         title = finding_slug or bundle_dir.name
         rel_path = f"{CONFIRMED_DIR}/{bundle_dir.name}"
+        slug = slugs[bundle_dir.name]
+        if counts[slug] > 1:
+            # A leading dash cannot occur in a legacy slug. Bind to the
+            # original path so ordering and repeated titles do not matter.
+            slug = f"-sha256:{structured_identity_digest(rel_path)}"
         items.append({
-            "id": f"confirmed:{slugify(bundle_dir.name, 'bundle')}",
+            "id": f"confirmed:{slug}",
             "title": title,
             "state": "confirmed",
             "source_type": "hybrid",

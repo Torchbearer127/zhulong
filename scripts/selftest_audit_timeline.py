@@ -1929,7 +1929,59 @@ def _candidate_snapshot_discovery_matrix(plugin_root: Path) -> None:
             raise SystemExit("FAILED: non-snapshot invalid candidate was accepted")
 
 
+def _initial_probe_event_refs(plugin_root: Path) -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw).resolve()
+        workspace = _base_workspace(plugin_root, root)
+        _write_json(workspace / "asr-config.json", {
+            "workspace_root": workspace.name,
+            "workspace_created_at": FIXED_TIME,
+            "confirmed_output_dir": f"{workspace.name}/confirmed",
+        })
+        _append(workspace, 1, event="intake_started", stage="intake", status="running", kind="start")
+        # No host scanners are visible, even on developer machines.
+        tools = root / "tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        for name in ("cat", "dirname"):
+            (tools / name).symlink_to(shutil.which(name))
+        command = [
+            "/bin/bash", str(plugin_root / "scripts/run_initial_probes.sh"),
+            "--workspace-dir", str(workspace), "--repo-root", str(root),
+        ]
+        env = {"PATH": str(tools), "HOME": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
+        for code, folder in ((None, "initial-probes"), (0, "custom"), (127, "failed")):
+            output = workspace / "evidence" / folder
+            args = []
+            if code is not None:
+                stub = tools / "trivy"
+                stub.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+                stub.chmod(0o700)
+                args = ["--output-dir", str(output)]
+            subprocess.run(command + args, env=env, check=True, stdout=subprocess.DEVNULL)
+            derive_timeline(workspace, root)
+            lines = (workspace / "audit-events.jsonl").read_text("utf-8").splitlines()
+            start, end = map(json.loads, lines[-2:])
+            expected = f"evidence/{folder}/initial-probes-summary.json"
+            terminal = "initial_probe_skipped" if code is None else "initial_probe_completed"
+            if start["event_name"] != "initial_probe_started" or end["event_name"] != terminal:
+                raise SystemExit("FAILED: unexpected initial probe event sequence")
+            if start.get("evidence_refs") or end.get("evidence_refs") != [expected]:
+                raise SystemExit("FAILED: initial probe event referenced an incorrect artifact")
+        unsafe = workspace / "evidence/unsafe"
+        unsafe.mkdir()
+        target = root / "sentinel"
+        target.write_bytes(b"unchanged")
+        (unsafe / "initial-probes-summary.json").symlink_to(target)
+        journal = workspace / "audit-events.jsonl"
+        before = journal.read_bytes()
+        proc = subprocess.run(command + ["--output-dir", str(unsafe)], env=env, capture_output=True)
+        if not proc.returncode or target.read_bytes() != b"unchanged" or journal.read_bytes() != before:
+            raise SystemExit("FAILED: unsafe summary target was not rejected before publication")
+
+
 def exercise(plugin_root: Path) -> None:
+    _initial_probe_event_refs(plugin_root)
     fixture_root = plugin_root / "assets/fixtures/audit-timeline"
     manifest = _load_manifest(fixture_root)
     _validate_schema_contract(plugin_root)

@@ -48,6 +48,14 @@ class VerdictOrigin(unittest.TestCase):
             nested = ws / "verifier/CAND-0001/runs/nested/run-binding.json"
             nested.parent.mkdir(parents=True)
             nested.write_text("[" * 2000 + "0" + "]" * 2000)
+            # Some Python decoders accept this depth. A decoded list still
+            # fails the binding's object requirement.
+            try:
+                json.loads(nested.read_bytes())
+            except RecursionError:
+                nested_issue = "RUN_MATERIAL_UNAVAILABLE"
+            else:
+                nested_issue = "MATERIAL_SHAPE_INVALID"
 
             def invoke(script, arguments):
                 code = (f"import sys,runpy; sys.path.extend({dependencies!r}); "
@@ -67,7 +75,7 @@ class VerdictOrigin(unittest.TestCase):
                 ("ambiguous", {**original, "artifacts": ["a/run-binding.json", "b/run-binding.json"]}, "inconsistent", "RUN_BINDING_AMBIGUOUS"),
                 ("unsafe", {**original, "artifacts": ["unsafe/run-binding.json"]}, "inconsistent", "RUN_MATERIAL_UNAVAILABLE"),
                 ("malformed", {**original, "artifacts": [malformed.relative_to(ws).as_posix()]}, "inconsistent", "MATERIAL_SHAPE_INVALID"),
-                ("nested", {**original, "artifacts": [nested.relative_to(ws).as_posix()]}, "inconsistent", "RUN_MATERIAL_UNAVAILABLE"),
+                ("nested", {**original, "artifacts": [nested.relative_to(ws).as_posix()]}, "inconsistent", nested_issue),
             ]
             for name, verdict, status, issue in cases:
                 with self.subTest(name=name):

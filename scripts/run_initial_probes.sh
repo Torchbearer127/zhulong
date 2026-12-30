@@ -224,7 +224,25 @@ case "$OUTPUT_DIR" in
     ;;
 esac
 validate_declared_initial_probe_use
-mkdir -p "$OUTPUT_DIR"
+HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 -I -B - "$HELPER_DIR" "$WORKSPACE_DIR" "$OUTPUT_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from evidence_io import SafeEvidenceError, assert_publish_target_safe, ensure_host_directory
+
+workspace, output = map(Path, sys.argv[2:])
+relative = output.relative_to(workspace).as_posix()
+if "\\" in relative or not relative.isprintable() or not relative.startswith("evidence/"):
+    raise SystemExit("Unsafe initial probe output path.")
+try:
+    ensure_host_directory(workspace, output)
+    for name in ("summary.txt", "probes.jsonl", "initial-probes-summary.json"):
+        assert_publish_target_safe(workspace, output / name)
+except SafeEvidenceError as exc:
+    raise SystemExit(f"{exc.code}: unsafe initial probe output") from None
+PY
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 case "$OUTPUT_DIR" in
   "$WORKSPACE_DIR"/evidence/*) ;;
@@ -340,11 +358,14 @@ write_summary_json() {
   repo_value="$(summary_path_value "$REPO_ROOT")"
   workspace_value="$(summary_path_value "${WORKSPACE_DIR:-}")"
   output_value="$(summary_path_value "$OUTPUT_DIR")"
-  python3 - <<'PY' "$RECORDS_FILE" "$SUMMARY_JSON" "$repo_value" "$workspace_value" "$output_value"
+  python3 -I -B - "$RECORDS_FILE" "$SUMMARY_JSON" "$repo_value" "$workspace_value" "$output_value" "$HELPER_DIR" "$WORKSPACE_DIR" <<'PY'
 import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, sys.argv[6])
+from evidence_io import atomic_write_json
 
 records_path = Path(sys.argv[1])
 summary_path = Path(sys.argv[2])
@@ -370,7 +391,7 @@ data = {
     ],
     "probes": probes,
 }
-summary_path.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+atomic_write_json(Path(sys.argv[7]), summary_path, data)
 PY
 }
 
@@ -401,8 +422,7 @@ PY
       --status running \
       --transition-kind advance \
       --event-status ok \
-      --message "Initial probes started." \
-      --evidence-ref "evidence/initial-probes"
+      --message "Initial probes started."
     return
   fi
 
@@ -412,8 +432,7 @@ PY
     --status current \
     --transition-kind observe \
     --event-status ok \
-    --message "Initial probes started as a non-promoting observation." \
-    --evidence-ref "evidence/initial-probes"
+    --message "Initial probes started as a non-promoting observation."
 }
 
 start_initial_probe_state_event
@@ -828,6 +847,7 @@ else
 fi
 
 write_summary_json
+SUMMARY_REF="${SUMMARY_JSON#"$WORKSPACE_DIR"/}"
 
 if [[ "$PROBES_RUN" -gt 0 ]]; then
   write_state_event \
@@ -837,8 +857,7 @@ if [[ "$PROBES_RUN" -gt 0 ]]; then
     --transition-kind observe \
     --event-status ok \
     --message "Initial probes completed." \
-    --evidence-ref "evidence/initial-probes" \
-    --evidence-ref "evidence/initial-probes/initial-probes-summary.json" \
+    --evidence-ref "$SUMMARY_REF" \
     --detail "probes_run=$PROBES_RUN" \
     --detail "probes_skipped=$PROBES_SKIPPED"
 else
@@ -849,8 +868,7 @@ else
     --transition-kind observe \
     --event-status skipped \
     --message "All initial probes were skipped." \
-    --evidence-ref "evidence/initial-probes" \
-    --evidence-ref "evidence/initial-probes/initial-probes-summary.json" \
+    --evidence-ref "$SUMMARY_REF" \
     --detail "probes_skipped=$PROBES_SKIPPED"
 fi
 
