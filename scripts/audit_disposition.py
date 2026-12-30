@@ -1660,6 +1660,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--workspace", default="", help="Alias for --workspace-dir when updating from a verifier verdict.")
     parser.add_argument("--result", choices=["", "completed_with_confirmed_bundles", "completed_no_confirmed_findings"], default="")
     parser.add_argument("--language", choices=["zh-CN", "en-US", "auto"], default="auto")
+    parser.add_argument(
+        "--check-pairing", action="store_true",
+        help="Check confirmed disposition and validated bundle links without writing or finalizing.",
+    )
     parser.add_argument("--write", action="store_true", help="Synthesize/refresh audit-disposition.json before validating it.")
     parser.add_argument("--candidate", default="", help="candidate.json path for --update-from-verdict.")
     parser.add_argument("--verdict", default="", help="verifier-verdict.json path for --update-from-verdict.")
@@ -1692,7 +1696,14 @@ def main() -> int:
         return 1
 
     try:
-        if args.update_from_verdict:
+        if args.check_pairing:
+            if args.write or args.update_from_verdict or args.result == "completed_no_confirmed_findings":
+                raise DispositionUpdateError(
+                    "--check-pairing cannot be combined with --write, --update-from-verdict "
+                    "or --result completed_no_confirmed_findings"
+                )
+            ledger = safe_read_json(workspace, workspace / LEDGER_FILENAME)
+        elif args.update_from_verdict:
             if not args.candidate or not args.verdict:
                 raise DispositionUpdateError("--candidate and --verdict are required with --update-from-verdict")
             candidate_path = resolve_under_workspace(workspace, args.candidate, "candidate path")
@@ -1709,23 +1720,31 @@ def main() -> int:
             )
             ledger = load_disposition_ledger(workspace)
     except (DispositionUpdateError, SafeEvidenceError) as exc:
-        message = str(exc) if isinstance(exc, DispositionUpdateError) else f"{LEDGER_FILENAME} safe write failed [{exc.code}]"
+        operation = "read" if args.check_pairing else "write"
+        message = str(exc) if isinstance(exc, DispositionUpdateError) else f"{LEDGER_FILENAME} safe {operation} failed [{exc.code}]"
         if args.json:
             print(json.dumps({"ok": False, "errors": [message]}, ensure_ascii=False, indent=2))
         else:
             print(f"AUDIT DISPOSITION FAILED: {message}")
         return 1
 
-    validation = validate_disposition_ledger(workspace, result=args.result, ledger=ledger, language=args.language)
+    if args.check_pairing:
+        validation = validate_workspace_confirmation_chain(
+            workspace, result="completed_with_confirmed_bundles", ledger=ledger, language=args.language,
+        )
+    else:
+        validation = validate_disposition_ledger(workspace, result=args.result, ledger=ledger, language=args.language)
     if args.json:
         print(json.dumps(validation, ensure_ascii=False, indent=2, sort_keys=True))
+    elif args.check_pairing and validation["ok"]:
+        print(f"AUDIT PAIRING OK: validated_bundles={validation['summary']['validated_bundle_count']}")
     elif validation.get("ok"):
         summary = validation.get("summary") or {}
         print(f"AUDIT DISPOSITION OK: items={summary.get('item_count', 0)} unresolved={summary.get('unresolved_count', 0)}")
         for candidate_id, origin in validation.get("verifier_origins", {}).items():
             print(f"- {candidate_id}: source_material={origin['run_material']['status']} reviewer_identity=unknown derived_only=true")
     else:
-        print("AUDIT DISPOSITION FAILED:")
+        print("AUDIT PAIRING FAILED:" if args.check_pairing else "AUDIT DISPOSITION FAILED:")
         for error in validation.get("errors", []):
             print(f"- {error}")
     return 0 if validation.get("ok") else 1

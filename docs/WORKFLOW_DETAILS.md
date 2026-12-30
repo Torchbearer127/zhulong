@@ -667,9 +667,14 @@ entrypoint-to-sink path, and deterministic impact oracle.
   ranks same-repository candidates offline. It uses local Python filesystem
   traversal only; it does not call scanners, `rg`, `grep`, `git`, network APIs,
   LLMs, Docker, PoCs, DOCX rendering, or confirmed bundle generation.
-- Candidate output lives in `variant-candidates.jsonl`. Each record stays
-  `status=candidate`, uses repo-relative file paths, includes deterministic
-  score/rank evidence, and must require independent Docker or Docker Compose
+- `--output` is required. If you see
+  `output must be inside workspace evidence/variant-analysis/`, check that the
+  output file is under `evidence/variant-analysis/` in the audit workspace.
+  Relative paths resolve from the current working directory,
+  not from `--workspace-dir`. For finalization, use
+  `<audit-workspace>/evidence/variant-analysis/variant-candidates.jsonl`.
+  Each record stays `status=candidate`, uses repo-relative file paths, includes
+  deterministic score/rank evidence, and must require independent Docker or Docker Compose
   verification before any confirmation decision.
 - `validate_report_bundle.py --variant-candidates` validates candidate-only
   JSONL or JSON arrays. This is separate from confirmed bundle validation:
@@ -792,6 +797,14 @@ python3 scripts/validate_report_bundle.py \
   --json \
   --output-errors <bundle-dir>/bundle-validation-errors.json
 ```
+
+For confirmed bundle validation (`--bundle-dir`):
+
+- `--json for confirmed bundle validation requires --all-errors`: add
+  `--all-errors`. Omit `--output-errors` to print JSON to standard output.
+- `--output-errors requires --all-errors`: add `--all-errors` to write the
+  JSON report to the specified file. The parent directory must exist.
+  Relative paths start at the current working directory. No `--json` is needed.
 
 All-errors reports are diagnostics only. They do not repair bundles or confirm
 vulnerabilities; fix the upstream contract, evidence, or reviewer materials,
@@ -1193,6 +1206,19 @@ SHA-256 and fingerprint. A bundle's
 workspace-relative regular file and must point to exactly one passed disposition.
 The standalone bundle validator remains necessary but is not sufficient.
 
+Before delivery, check the whole workspace without writing to the ledger or
+finalizing the audit:
+
+```bash
+python3 scripts/audit_disposition.py --workspace-dir <audit-workspace> --check-pairing
+```
+
+If a confirmed disposition has no matching validated bundle, the error
+identifies the verdict by its workspace-relative path. If packaging is still
+in progress, rerun the check after promotion. If two bundles reference the
+same verdict, correct the duplicate binding even if the counts match.
+Passing this check alone does not complete the audit.
+
 For `completed_no_confirmed_findings`, every discovered candidate must have one
 production-valid terminal verifier disposition and only `false_positive` may
 permit nonconfirmation. Candidate, unverified, blocked, missing, duplicate, or
@@ -1441,7 +1467,7 @@ bytes, schema, candidate/verdict bindings, and applicable one-to-one
 confirmation chain. A write, fsync, replace, CAS, or post-write validation
 failure restores the prior ledger bytes or reports a distinct rollback error.
 
-On a successful finalization path, summary and handoff artifacts are built and
+On a successful finalization path, handoff artifacts are built and
 validated against the exact projected terminal journal/state snapshot before
 `finalization_succeeded` is appended. The terminal event is the last authority
 commit; later checks are read-only. If the journal append succeeds but the
@@ -1450,3 +1476,19 @@ requires an explicit state rebuild. Rerunning the finalizer on a consistent
 completed workspace is byte-preserving and does not rerun Docker checks or add
 another terminal event; authority or derived-artifact drift fails closed and
 requires an explicit recover or reopen action.
+
+#### Editing `SUMMARY.md`
+
+During initial finalization, the finalizer creates a placeholder if
+`SUMMARY.md` is missing. If the file contains
+`<!-- zhulong_completion_summary_placeholder: 1 -->` anywhere, the finalizer
+regenerates the entire file. It preserves an existing file without that marker.
+
+Remove the marker when you replace the placeholder with your own summary.
+Edits do not change the validated facts, the terminal state or what qualifies
+as evidence.
+
+On a `completed` workspace, the check is read-only and fails if the file is
+missing. A marked summary must match the text generated from validated
+inputs byte for byte, or the check fails with `COMPLETED_WORKSPACE_DRIFT`.
+An unmarked summary skips only this comparison.

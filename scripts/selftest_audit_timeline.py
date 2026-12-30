@@ -1435,6 +1435,7 @@ def _run_disposition_cli(
     plugin_root: Path,
     workspace: Path,
     *extra: str,
+    expected_error: str = "",
 ) -> dict[str, Any]:
     proc = subprocess.run(
         [
@@ -1455,7 +1456,12 @@ def _run_disposition_cli(
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise SystemExit("FAILED: disposition CLI did not emit JSON") from exc
-    if proc.returncode != 0 or payload.get("ok") is not True:
+    if expected_error:
+        if proc.returncode != 1 or payload.get("ok") is not False or not any(
+            expected_error in error for error in payload.get("errors", [])
+        ):
+            raise SystemExit(f"FAILED: disposition CLI did not identify {expected_error}")
+    elif proc.returncode != 0 or payload.get("ok") is not True:
         raise SystemExit("FAILED: production disposition validator rejected a test authority")
     return payload
 
@@ -1563,6 +1569,19 @@ def _confirmed_flow_workspace_matrix(plugin_root: Path) -> set[str]:
         baseline_workspace = _confirmed_workspace(plugin_root, baseline_root)
         baseline_repo = baseline_workspace.parent
         _assert_validated_bundle_count(plugin_root, baseline_workspace, 1)
+
+        def check_pairing(workspace: Path, expected_error: str = "", *extra: str) -> None:
+            before = _authority_bytes(workspace)
+            _run_disposition_cli(
+                plugin_root, workspace, "--check-pairing", *extra,
+                expected_error=expected_error,
+            )
+            if _authority_bytes(workspace) != before:
+                raise SystemExit("FAILED: read-only pairing check changed workspace files")
+
+        check_pairing(baseline_workspace)
+        for conflict in (("--write",), ("--update-from-verdict",), ("--result", "completed_no_confirmed_findings")):
+            check_pairing(baseline_workspace, "--check-pairing cannot be combined", *conflict)
         document = derive_timeline(baseline_workspace, baseline_repo)
         flow = document["candidate_flows"][0]
         if (
@@ -1604,6 +1623,8 @@ def _confirmed_flow_workspace_matrix(plugin_root: Path) -> set[str]:
         def two_candidates_one_bundle(workspace: Path) -> None:
             _assert_validated_bundle_count(plugin_root, workspace, 1)
             _add_second_confirmed_candidate(plugin_root, workspace)
+            _run_disposition_cli(plugin_root, workspace)
+            check_pairing(workspace, "verifier/CAND-0002/verifier-verdict.json: confirmed candidate disposition is orphaned")
 
         def one_candidate_two_bundles(workspace: Path) -> None:
             _duplicate_validated_bundle(plugin_root, workspace)
@@ -1611,6 +1632,7 @@ def _confirmed_flow_workspace_matrix(plugin_root: Path) -> set[str]:
         def two_candidates_two_bundles(workspace: Path) -> None:
             _duplicate_validated_bundle(plugin_root, workspace)
             _add_second_confirmed_candidate(plugin_root, workspace)
+            check_pairing(workspace, "duplicate validated bundle verifier verdict path")
 
         def shuffled_equal_counts(workspace: Path) -> None:
             two_candidates_two_bundles(workspace)

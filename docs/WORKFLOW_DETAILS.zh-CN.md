@@ -505,8 +505,12 @@ SSRF 影响过度声明、代码上下文最低质量、复现辅助脚本暂停
    种子卡记录确认漏洞包路径、漏洞类型、根因、输入与汇聚点匹配模式、触发条件、
    docker 成功判据、检索范围以及排除规则。
 2. 执行 `scripts/find_variant_candidates.py`，读取种子卡，在同一目标仓库内扫描本地
-   源码并输出按优先级排序的同类候选漏洞。候选结果默认写入
-   `<audit-workspace>/evidence/variant-analysis/variant-candidates.jsonl`；每条记录必须
+   源码并输出按优先级排序的同类候选漏洞。必须指定 `--output`。若报错
+   `output must be inside workspace evidence/variant-analysis/`，请检查输出文件
+   是否位于工作区的 `evidence/variant-analysis/` 目录内。
+   脚本以运行命令时的当前目录为基准解析相对路径，不会自动拼接
+   `--workspace-dir`。收尾时使用的输出路径是
+   `<audit-workspace>/evidence/variant-analysis/variant-candidates.jsonl`。每条记录必须
    保持 `status=candidate`，其中的文件路径统一使用仓库相对路径。
 
 本流程设有多条硬性约束边界：
@@ -611,6 +615,13 @@ python3 scripts/validate_report_bundle.py \
   --json \
   --output-errors <bundle-dir>/bundle-validation-errors.json
 ```
+
+校验确认漏洞包（`--bundle-dir`）时：
+
+- `--json for confirmed bundle validation requires --all-errors`：加上
+  `--all-errors`。要将 JSON 打印到标准输出，请省略 `--output-errors`。
+- `--output-errors requires --all-errors`：加上 `--all-errors`，即可将 JSON
+  报告写入指定文件。父目录必须已存在，相对路径从当前目录算起。写文件无需指定 `--json`。
 
 诊断报告只用于定位问题，不会修复漏洞包，也不能确认漏洞。应修正上游生成合同、证据
 或审核材料后，再重新运行校验。
@@ -926,6 +937,16 @@ python3 scripts/validate_root_skill_rule_inventory.py \
 `validity-review.json.source_binding.materials.verifier_verdict` 必须是工作区内安全的普通文件，
 并且恰好对应一条已通过校验的处置记录；单独通过漏洞包校验器不足以授予完成权限。
 
+交付前可用以下命令核对整个工作区的配对关系。它不写入处置台账，也不执行收尾：
+
+```bash
+python3 scripts/audit_disposition.py --workspace-dir <audit-workspace> --check-pairing
+```
+
+如果一条确认处置记录找不到通过校验的对应漏洞包，报错会指出核验结论文件相对工作区的路径。
+如果仍在打包，等漏洞包正式移入 `confirmed/` 后再查。若两个漏洞包引用同一份核验结论，
+即使数量相符，也要纠正重复绑定。配对检查通过不等于审计完成。
+
 在 `completed_no_confirmed_findings` 状态下，每个候选项都必须有生产环境有效的终端处置记录，
 且只有 `false_positive` 可以允许不确认。`candidate`、`unverified`、`blocked`、缺失、重复和孤儿记录
 都会阻塞。没有候选文件时，R2 必须使用现有且生产环境有效的侦察覆盖结果证明已覆盖、无缺口、无
@@ -1079,8 +1100,19 @@ docker 调用的短暂窗口中并发替换目录。该重新校验并不构成�
 目录 `fsync`。发布后必须安全重开磁盘对象，按磁盘字节重新校验结构定义、候选项/核验结论绑定及适用的一对一
 确认链。写入、`fsync`、替换、CAS 或写后校验失败时恢复旧账本字节；若恢复本身失败，则返回可区分的错误。
 
-成功收尾时，摘要和交接状态会先针对准确的预期终态事件日志/状态快照生成并校验，再追加
+成功收尾时，交接摘要和交接状态会先针对准确的预期终态事件日志/状态快照生成并校验，再追加
 `finalization_succeeded`。该终态事件是最后一次权威提交，之后只执行只读断言。若事件日志已追加而状态视图
 更新失败，事件日志继续保持权威，诊断要求显式重建状态视图。对全部一致的已完成工作区重跑收尾程序时不会
 改写字节、重跑 docker 检查或追加重复终态；权威链或派生产物出现差异会从严拒绝，并要求显式 `recover` 或
 `reopen`。
+
+#### 编辑工作区摘要 `SUMMARY.md`
+
+首次收尾时，如果没有 `SUMMARY.md`，收尾程序会生成占位稿。已有文件中只要含有
+`<!-- zhulong_completion_summary_placeholder: 1 -->`，收尾程序就会重写整份摘要。没有该标记的人工稿会原样保留。
+
+改写为人工总结时，请一并删除占位标记。编辑摘要不会改变已校验的事实、工作区终态或证据资格。
+
+工作区状态为 `completed` 时，重跑收尾程序只读不写。摘要缺失时校验失败，不会补建文件。
+如果摘要仍带标记，收尾程序会根据已校验的输入重新生成预期内容，逐字节比对，发现差异就报
+`COMPLETED_WORKSPACE_DRIFT`。无标记的人工稿只跳过这项比对。
